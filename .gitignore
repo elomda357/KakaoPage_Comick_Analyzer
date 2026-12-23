@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime SQLite state, logs, and execution outputs (kept local or in Google Drive)
+database/*.db
+database/*.db-wal
+database/*.db-shm
+logs/*.jsonl
+logs/*.log
+logs/*.txt
+outputs/executions/
+outputs/historical/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

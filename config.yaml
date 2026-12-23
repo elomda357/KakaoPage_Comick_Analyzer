@@ -1,0 +1,67 @@
+# KakaoPage Discovery & Comick Coverage Analyzer — Configuration
+
+project:
+  name: "KakaoPage_Comick_Analyzer"
+  timezone: "local" # "local" uses system local timezone; or an IANA name like "Asia/Seoul", "UTC", "Africa/Cairo"
+
+paths:
+  base_dir: "." # Overridden automatically in Colab to /content/drive/MyDrive/KakaoPage_Comick_Analyzer
+  database_file: "database/analyzer_state.db"
+  outputs_dir: "outputs"
+  logs_dir: "logs"
+
+kakao:
+  base_url: "https://bff-page.kakao.com"
+  web_url: "https://page.kakao.com"
+  page_size: 24
+  default_sort_type: "UPDATE" # UPDATE or PRODUCT_LATEST
+  completed_only: false
+  category_concurrency: 3
+  pagination_concurrency: 6
+  detail_concurrency: 6
+  requests_per_second: 8.0
+  burst_size: 10
+  timeout_seconds: 20.0
+  max_retries: 4
+  retry_backoff_base: 1.2
+  retry_backoff_max: 20.0
+  empty_page_retries: 3
+  fetch_details_for_missing_views: true
+  fetch_all_details: false # Set true to fetch episode counts / authors / descriptions for every title
+  enable_uncapped_webtoon_fallback: true # Automatically use uncapped Webtoon ALL (subcat=0) if a Webtoon subcategory hits a server offset cutoff
+  enable_multi_slice_fallback: true # Supplement capped categories using PRODUCT_LATEST + completed slices
+  max_pages_per_category: null # null = crawl ALL pages until confirmed end-of-pagination; set integer only for bounded tests
+
+comick:
+  api_base_url: "https://api.comick.dev"
+  web_base_url: "https://comick.dev"
+  search_limit: 15
+  preferred_language: "en"
+  search_concurrency: 4
+  detail_concurrency: 4
+  requests_per_second: 3.0 # Comick allows ~200 req/window; 3.0 req/s is fast yet polite
+  burst_size: 6
+  timeout_seconds: 20.0
+  max_retries: 4
+  retry_backoff_base: 1.5
+  retry_backoff_max: 30.0
+  min_ratelimit_remaining_pause: 5
+  cache_ttl_days: 7 # Skip re-querying already verified titles unless refresh_comick is enabled
+
+matching:
+  very_high_confidence_threshold: 95.0 # Auto-accepted as Found
+  high_confidence_threshold: 85.0      # High confidence (review recommended if below auto_accept_threshold)
+  possible_match_threshold: 70.0       # Below this -> Not found on Comick
+  auto_accept_threshold: 95.0          # Minimum score to classify automatically as Found (default 95.0)
+  incomplete_chapter_gap_ratio: 0.20   # If Kakao episode count known and Comick chapters trail by >20% (and >=5 ch), mark Incomplete Coverage
+  incomplete_chapter_min_gap: 5
+  verify_top_candidates_via_detail: true # Fetch /comic/{slug} to check exact KakaoPage URL link & chapter coverage
+
+execution:
+  resume: true
+  refresh_kakao_titles: false
+  refresh_comick: false
+  compare_new_only: false
+  export_excel: true
+  export_combined_history: false
+  log_level: "INFO"
