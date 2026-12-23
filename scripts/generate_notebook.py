@@ -60,6 +60,7 @@ Run this cell **once** per Colab session to mount Google Drive, pull the latest 
         ),
         new_code_cell(
             f'''# === CELL 1: INITIALIZATION, GITHUB AUTO-SYNC & PERMISSIONS ===
+import importlib
 import os
 import sys
 import subprocess
@@ -106,9 +107,9 @@ if IN_COLAB and GITHUB_REPO_URL:
     clone_url = _resolve_clone_url(GITHUB_REPO_URL)
     if (local_clone_dir / ".git").exists():
         print(f"Pulling latest code from GitHub ({{GITHUB_BRANCH}})...")
-        subprocess.check_call(["git", "-C", str(local_clone_dir), "fetch", "origin", GITHUB_BRANCH])
-        subprocess.check_call(["git", "-C", str(local_clone_dir), "checkout", GITHUB_BRANCH])
-        subprocess.check_call(["git", "-C", str(local_clone_dir), "pull", "--ff-only", "origin", GITHUB_BRANCH])
+        subprocess.check_call(["git", "-C", str(local_clone_dir), "fetch", "--depth", "1", "origin", GITHUB_BRANCH])
+        subprocess.check_call(["git", "-C", str(local_clone_dir), "checkout", "-B", GITHUB_BRANCH, f"origin/{{GITHUB_BRANCH}}"])
+        subprocess.check_call(["git", "-C", str(local_clone_dir), "reset", "--hard", f"origin/{{GITHUB_BRANCH}}"])
     else:
         print(f"Cloning repository from {{GITHUB_REPO_URL}} (branch: {{GITHUB_BRANCH}})...")
         subprocess.check_call(
@@ -130,6 +131,22 @@ if CODE_DIR is None:
 
 if str(CODE_DIR) not in sys.path:
     sys.path.insert(0, str(CODE_DIR))
+
+# Purge any stale `src.*` modules from sys.modules so re-running Cell 1 after a GitHub update
+# always imports the newly pulled codebase cleanly without requiring a manual Colab runtime restart!
+_purged = 0
+for _mod_name in [m for m in list(sys.modules) if m == "src" or m.startswith("src.")]:
+    del sys.modules[_mod_name]
+    _purged += 1
+importlib.invalidate_caches()
+if _purged:
+    print(f"Reloaded {{_purged}} cached src.* modules after syncing latest code.")
+
+_git_rev = "local"
+if (CODE_DIR / ".git").exists():
+    _git_rev = subprocess.check_output(
+        ["git", "-C", str(CODE_DIR), "rev-parse", "--short", "HEAD"], text=True
+    ).strip()
 
 print("Verifying required Python packages...")
 subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "-r", str(CODE_DIR / "requirements.txt")])
@@ -162,7 +179,7 @@ async with AnalyzerDatabase(config.paths.resolve_database_path()) as _db_check:
 
 print("\\n=== Initialization Complete ===")
 print(f"Python version : {{env_report['python_version']}}")
-print(f"Code source    : {{CODE_DIR}}")
+print(f"Code source    : {{CODE_DIR}} (git: {{_git_rev}})")
 print(f"Storage folder : {{env_report['project_dir']}}")
 print(f"Free disk space: {{env_report['disk_free_gb']}} GB / {{env_report['disk_total_gb']}} GB")
 print(f"SQLite DB path : {{config.paths.resolve_database_path()}} (previous runs: {{len(_prev_runs)}})")
