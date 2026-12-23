@@ -17,8 +17,13 @@ from src.core.config import AppConfig
 from src.core.logger import get_logger
 from src.core.progress import ProgressDisplay
 from src.database.database import AnalyzerDatabase
-from src.database.models import ComickResult, KakaoTitle
-from src.utils.normalization import build_search_queries
+from src.database.models import ComickResult, KakaoTitle, PlatformTitle
+from src.utils.normalization import (
+    build_search_queries,
+    clean_whitespace,
+    normalize_without_edition,
+    strip_edition_tags,
+)
 
 logger = get_logger("comick.search")
 
@@ -103,6 +108,198 @@ class ComickComparator:
         merged = dict(cached_map)
         merged.update(new_results)
         return merged
+
+    async def compare_platform_titles(
+        self,
+        platform_titles: list[PlatformTitle],
+        *,
+        refresh: Optional[bool] = None,
+        compare_new_only: Optional[bool] = None,
+    ) -> dict[str, ComickResult]:
+        """Compare multi-platform titles against Comick.dev with work-level & normalized-title deduplication.
+
+        Returns a dict keyed by `PlatformTitle.global_key` (`'platform:title_id'`).
+        Works appearing across multiple platforms (same `work_id` or same normalized Korean title)
+        are queried ONCE against Comick.dev and reused across every platform listing.
+        """
+        if not platform_titles:
+            return {}
+
+        do_refresh = self.config.execution.refresh_comick if refresh is None else refresh
+        only_new = self.config.execution.compare_new_only if compare_new_only is None else compare_new_only
+        ttl = None if only_new else self.config.comick.cache_ttl_days
+
+        # 1. Group listings by unified work_id (or normalized Korean title) to pick ONE representative query per work
+        rep_by_group: dict[str, PlatformTitle] = {}
+        group_members: dict[str, list[PlatformTitle]] = {}
+
+        for pt in platform_titles:
+            norm_key = normalize_without_edition(pt.korean_title) or pt.global_key
+            group_key = pt.work_id or f"norm:{norm_key}"
+            group_members.setdefault(group_key, []).append(pt)
+            # Prefer a KakaoPage listing (for KakaoID link verification) and cleaner canonical titles
+            # without edition tags like [스크롤] / [완결] as the representative query.
+            def _rep_rank(item: PlatformTitle) -> tuple[int, int, int]:
+                is_kakao = 1 if item.platform == "kakao_page" else 0
+                is_clean = 1 if strip_edition_tags(item.korean_title) == clean_whitespace(item.korean_title) else 0
+                return (is_kakao, is_clean, -len(item.korean_title))
+
+            if group_key not in rep_by_group or _rep_rank(pt) > _rep_rank(rep_by_group[group_key]):
+                rep_by_group[group_key] = pt
+
+        # 2. Check existing SQLite cache (both comick_results by ID/global_key AND comick_title_cache by normalized title!)
+        norm_keys = [
+            normalize_without_edition(rep.korean_title)
+            for rep in rep_by_group.values()
+            if normalize_without_edition(rep.korean_title)
+        ]
+        all_listing_keys: list[str] = []
+        for pt in platform_titles:
+            all_listing_keys.append(pt.global_key)
+            if pt.platform == "kakao_page":
+                all_listing_keys.append(pt.platform_title_id)
+
+        id_cache: dict[str, ComickResult] = {}
+        title_cache: dict[str, ComickResult] = {}
+        if not do_refresh:
+            id_cache = await self.db.get_comick_results_map(all_listing_keys, max_age_days=ttl, exclude_errors=True)
+            title_cache = await self.db.get_comick_title_cache_map(norm_keys, max_age_days=ttl)
+
+        resolved_by_group: dict[str, ComickResult] = {}
+        pending_groups: list[tuple[str, PlatformTitle, KakaoTitle]] = []
+
+        for gkey, rep in rep_by_group.items():
+            # Merge distinct alternative titles across all platforms sharing this work for higher Comick recall,
+            # while avoiding redundant edition-tag variants that normalize identically to the primary title.
+            merged_alts: list[str] = []
+            seen_norms: set[str] = set()
+            rep_norm = normalize_without_edition(rep.korean_title)
+            if rep_norm:
+                seen_norms.add(rep_norm)
+            for member in group_members[gkey]:
+                for cand in [member.korean_title, *member.alternative_titles]:
+                    if not cand:
+                        continue
+                    cn = normalize_without_edition(cand)
+                    if cn and cn not in seen_norms:
+                        seen_norms.add(cn)
+                        merged_alts.append(cand)
+
+            cached: Optional[ComickResult] = None
+            if not do_refresh:
+                for member in group_members[gkey]:
+                    lookup_id = member.platform_title_id if member.platform == "kakao_page" else member.global_key
+                    if lookup_id in id_cache:
+                        cached = id_cache[lookup_id]
+                        break
+                    if member.global_key in id_cache:
+                        cached = id_cache[member.global_key]
+                        break
+                if cached is None:
+                    nk = normalize_without_edition(rep.korean_title)
+                    if nk in title_cache:
+                        cached = title_cache[nk]
+
+            if cached is not None:
+                resolved_by_group[gkey] = cached
+            else:
+                adapted = rep.to_kakao_title()
+                # If another platform in this unified work provides the exact untagged canonical title,
+                # prefer searching that clean title first instead of an edition-tagged variant.
+                rep_stripped = strip_edition_tags(adapted.korean_title)
+                if rep_stripped != clean_whitespace(adapted.korean_title):
+                    for member in group_members[gkey]:
+                        if clean_whitespace(member.korean_title) == rep_stripped:
+                            adapted.korean_title = rep_stripped
+                            break
+                adapted.alternative_titles = merged_alts
+                pending_groups.append((gkey, rep, adapted))
+
+        logger.info(
+            f"Multi-platform Comick plan: {len(platform_titles)} total listings -> "
+            f"{len(rep_by_group)} unique works ({len(resolved_by_group)} cached, {len(pending_groups)} to query)",
+            extra={
+                "structured": {
+                    "total_listings": len(platform_titles),
+                    "unique_works": len(rep_by_group),
+                    "cached_works": len(resolved_by_group),
+                    "pending_works": len(pending_groups),
+                }
+            },
+        )
+
+        if self.progress:
+            self.progress.metrics.set_phase("Comparing Unique Works Against Comick.dev")
+            self.progress.metrics.titles_awaiting_comick = len(rep_by_group)
+            self.progress.metrics.titles_comick_processed = len(resolved_by_group)
+            for res in resolved_by_group.values():
+                self._tally_progress(res)
+            self.progress.refresh(force=True)
+
+        if pending_groups:
+            pending_adapted = [item[2] for item in pending_groups]
+            if self._external_client is not None:
+                raw_new = await self._run_batch(self._external_client, pending_adapted)
+                self.detail_enrichment_restricted = self._external_client.detail_endpoints_blocked
+            else:
+                async with ComickClient(self.config.comick, progress=self.progress) as client:
+                    raw_new = await self._run_batch(client, pending_adapted)
+                    self.detail_enrichment_restricted = client.detail_endpoints_blocked
+
+            cache_updates: dict[str, ComickResult] = {}
+            for gkey, rep, adapted in pending_groups:
+                res = raw_new.get(adapted.kakao_id)
+                if res is not None:
+                    resolved_by_group[gkey] = res
+                    for member in group_members[gkey]:
+                        nk = normalize_without_edition(member.korean_title)
+                        if nk:
+                            cache_updates[nk] = res
+            if cache_updates:
+                await self.db.upsert_comick_title_cache(cache_updates)
+
+        # 3. Project each work's Comick result cleanly onto every platform listing (preserving source platform!)
+        final_map: dict[str, ComickResult] = {}
+        listing_rows_to_persist: list[ComickResult] = []
+        for gkey, members in group_members.items():
+            base = resolved_by_group.get(gkey)
+            if base is None:
+                continue
+            for pt in members:
+                projected = ComickResult(
+                    kakao_id=pt.global_key,
+                    match_status=base.match_status,
+                    comick_status_bucket=base.comick_status_bucket,
+                    comick_id=base.comick_id,
+                    comick_hid=base.comick_hid,
+                    comick_slug=base.comick_slug,
+                    comick_title=base.comick_title,
+                    comick_alt_titles=list(base.comick_alt_titles),
+                    comick_url=base.comick_url,
+                    comick_country=base.comick_country,
+                    match_score=base.match_score,
+                    match_stage=base.match_stage,
+                    uncertainty_reason=base.uncertainty_reason,
+                    latest_chapter=base.latest_chapter,
+                    chapter_count=base.chapter_count,
+                    en_chapter_count=base.en_chapter_count,
+                    translation_completed=base.translation_completed,
+                    available_languages=list(base.available_languages),
+                    scanlation_groups=list(base.scanlation_groups),
+                    kakao_id_verified=base.kakao_id_verified,
+                    verification_timestamp=base.verification_timestamp,
+                    raw_error=base.raw_error,
+                    source_platform=pt.platform,
+                    source_title=pt.korean_title,
+                    work_id=pt.work_id,
+                )
+                final_map[pt.global_key] = projected
+                listing_rows_to_persist.append(projected)
+
+        if listing_rows_to_persist:
+            await self.db.upsert_comick_results(listing_rows_to_persist)
+
+        return final_map
 
     def _tally_progress(self, res: ComickResult) -> None:
         if not self.progress:

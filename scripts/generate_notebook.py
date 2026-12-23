@@ -1,7 +1,7 @@
-"""Generates and validates notebooks/KakaoPage_Comick_Analyzer.ipynb using nbformat.
+"""Generates and validates the Multi-Platform Google Colab notebook (notebooks/KakaoPage_Comick_Analyzer.ipynb).
 
 Supports zero-upload Google Colab execution directly from GitHub (`git clone` / `git pull`)
-while storing SQLite checkpoints, logs, and timestamped execution reports in Google Drive.
+while storing SQLite checkpoints, logs, and timestamped multi-platform reports in Google Drive.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
 def build_notebook(
     *,
-    github_owner: Optional[str] = None,
+    github_owner: Optional[str] = "elomda357",
     github_repo: str = "KakaoPage_Comick_Analyzer",
     github_branch: str = "main",
 ) -> nbformat.NotebookNode:
@@ -37,27 +37,26 @@ def build_notebook(
 
     cells = [
         new_markdown_cell(
-            f"""{colab_badge}# KakaoPage Discovery & Comick Translation Coverage Analyzer
+            f"""{colab_badge}# Multi-Platform Korean Comics Discovery & Comick Translation Coverage Analyzer
 
 Standalone Google Colab runner backed directly by the shared GitHub Python repository (`src/`).
-**No manual file uploads needed:** Cell 1 automatically syncs the latest code directly from GitHub into Colab, while saving your persistent SQLite database, logs, and timestamped CSV/Excel reports permanently in Google Drive.
+Supports **6 independent Korean platforms** out of the box (and extensible to future connectors):
+**KakaoPage** · **Naver Webtoon** · **Naver Series** · **Kakao Webtoon (Migrated Hub)** · **MrBlue** · **RIDI**
+
+**Zero manual file uploads:** Cell 1 automatically syncs the latest code from GitHub into Colab, while saving your persistent SQLite checkpoints, logs, and timestamped multi-platform reports permanently in Google Drive.
 
 ### Workflow Overview
 1. **Cell 1 — Initialization & Permissions**: Authenticate Google Drive once, auto-sync latest code from GitHub (`git clone` / `git pull`), install dependencies, and verify disk/DB readiness.
-2. **Cell 2 — Category Selection**: Dynamically discover live KakaoPage categories and select/exclude genres interactively (no manual Korean ID typing!).
-3. **Cell 3 — Discovery Configuration**: Tune concurrency, retries, resume/refresh modes, and Comick matching thresholds (sensible defaults pre-filled).
-4. **Cell 4 — KakaoPage Crawling**: Crawl every page of all selected categories with automatic checkpoint recovery and view-count normalization.
-5. **Cell 5 — Comick.dev Comparison**: Compare all discovered titles asynchronously against Comick.dev with 5-stage matching and SQLite result caching.
-6. **Cell 6 — Ranking & Export**: Rank by KakaoPage view count descending, validate and export Excel-compatible UTF-8-SIG CSV + XLSX reports to a timestamped Google Drive folder."""
+2. **Cell 2 — Multi-Platform Availability & Category Selection**: Probe live accessibility for all 6 platforms, dynamically discover categories per platform, enable/disable platforms, and select/exclude genres interactively.
+3. **Cell 3 — Per-Platform Concurrency & Matching Configuration**: Configure independent concurrency per platform, Naver detail enrichment, resume/refresh options, and Comick matching thresholds.
+4. **Cell 4 — Parallel Multi-Platform Crawling**: Run all enabled platform crawlers in parallel with fault isolation, independent rate limits, and SQLite checkpoints.
+5. **Cell 5 — Cross-Platform Deduplication & Comick.dev Comparison**: Identify shared works across platforms (creating unified `work_id`s without losing source records) and query Comick.dev once per unique work with SQLite caching.
+6. **Cell 6 — Platform-Aware Ranking & Google Drive Export**: Export per-platform CSVs (for enabled platforms only), `all_platform_titles.csv`, `not_found_on_comick.csv`, `comick_found.csv`, `uncertain_matches.csv`, `cross_platform_duplicates.csv`, `.xlsx`, and `platform_availability_report.json` to Google Drive."""
         ),
         new_markdown_cell(
             """## Cell 1 — Initialization, GitHub Auto-Sync & Google Drive Permissions
 
-Run this cell **once** at the start of your Colab session to:
-- Authenticate your Google account and mount Google Drive at `/content/drive` (minimal access for saving your SQLite state, logs, and reports).
-- Automatically clone or pull (`git pull`) the latest codebase from GitHub into `/content/KakaoPage_Comick_Analyzer` — zero manual file uploads!
-- Install/verify required Python packages.
-- Create `MyDrive/KakaoPage_Comick_Analyzer/{database,logs,executions}` and verify disk space, Python version, networking libraries, logging, config, and SQLite access."""
+Run this cell **once** per Colab session to mount Google Drive, pull the latest codebase from GitHub automatically, install packages, and verify SQLite access."""
         ),
         new_code_cell(
             f'''# === CELL 1: INITIALIZATION, GITHUB AUTO-SYNC & PERMISSIONS ===
@@ -66,18 +65,15 @@ import sys
 import subprocess
 from pathlib import Path
 
-# GitHub repository configuration (auto-cloned / auto-updated in Colab so you never upload files manually)
-GITHUB_REPO_URL = "{repo_url}"  # Set automatically when linked to GitHub
+GITHUB_REPO_URL = "{repo_url}"
 GITHUB_BRANCH = "{github_branch}"
 
-# 1. Detect Colab environment, authenticate once, and mount Google Drive
 IN_COLAB = "google.colab" in sys.modules
 DRIVE_ROOT = Path("/content/drive/MyDrive/KakaoPage_Comick_Analyzer")
 
 if IN_COLAB:
     from google.colab import auth, drive
 
-    # Authenticate only if Drive is not already mounted (avoids re-prompting on reruns)
     if not Path("/content/drive/MyDrive").exists():
         print("Authenticating Google Colab user for Google Drive storage access...")
         auth.authenticate_user()
@@ -91,7 +87,6 @@ else:
 
 
 def _resolve_clone_url(repo_url: str) -> str:
-    """If the repo is private and a Colab Secret named GITHUB_TOKEN exists, inject it safely without printing."""
     if not repo_url or not IN_COLAB:
         return repo_url
     try:
@@ -105,13 +100,12 @@ def _resolve_clone_url(repo_url: str) -> str:
     return repo_url
 
 
-# 2. Sync latest codebase from GitHub automatically in Colab (or use local folder if running locally)
 CODE_DIR = None
 if IN_COLAB and GITHUB_REPO_URL:
     local_clone_dir = Path("/content/KakaoPage_Comick_Analyzer")
     clone_url = _resolve_clone_url(GITHUB_REPO_URL)
     if (local_clone_dir / ".git").exists():
-        print(f"Updating existing GitHub checkout in {{local_clone_dir}} (branch: {{GITHUB_BRANCH}})...")
+        print(f"Pulling latest code from GitHub ({{GITHUB_BRANCH}})...")
         subprocess.check_call(["git", "-C", str(local_clone_dir), "fetch", "origin", GITHUB_BRANCH])
         subprocess.check_call(["git", "-C", str(local_clone_dir), "checkout", GITHUB_BRANCH])
         subprocess.check_call(["git", "-C", str(local_clone_dir), "pull", "--ff-only", "origin", GITHUB_BRANCH])
@@ -129,25 +123,17 @@ if CODE_DIR is None:
         Path.cwd().resolve(),
         Path.cwd().resolve().parent,
     ]
-    CODE_DIR = next((p for p in CANDIDATE_CODE_DIRS if (p / "src" / "pipeline.py").exists()), None)
+    CODE_DIR = next((p for p in CANDIDATE_CODE_DIRS if (p / "src" / "multi_pipeline.py").exists()), None)
 
 if CODE_DIR is None:
-    raise FileNotFoundError(
-        "Could not locate the KakaoPage_Comick_Analyzer source directory ('src/pipeline.py').\\n"
-        "Set GITHUB_REPO_URL above (e.g. 'https://github.com/<user>/KakaoPage_Comick_Analyzer.git') "
-        "or place the project in /content/drive/MyDrive/KakaoPage_Comick_Analyzer."
-    )
+    raise FileNotFoundError("Could not locate KakaoPage_Comick_Analyzer source directory ('src/multi_pipeline.py').")
 
 if str(CODE_DIR) not in sys.path:
     sys.path.insert(0, str(CODE_DIR))
-print(f"Using codebase at: {{CODE_DIR}}")
 
-# 3. Install / verify required dependencies cleanly
-req_file = CODE_DIR / "requirements.txt"
 print("Verifying required Python packages...")
-subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "-r", str(req_file)])
+subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "-r", str(CODE_DIR / "requirements.txt")])
 
-# 4. Verify environment, directories, disk space, logging, config, and SQLite access
 from src.core.config import load_config
 from src.core.logger import setup_logging
 from src.database.database import AnalyzerDatabase
@@ -163,19 +149,14 @@ config = load_config(
         "paths": {{
             "base_dir": str(PROJECT_DATA_DIR),
             "database_file": "database/analyzer_state.db",
-            "outputs_dir": ".",  # Saves executions directly into MyDrive/KakaoPage_Comick_Analyzer/executions/
+            "outputs_dir": ".",
             "logs_dir": "logs",
         }}
     }},
 )
 config.ensure_directories()
-logger = setup_logging(
-    level=config.execution.log_level,
-    log_dir=config.paths.resolve_logs_dir(),
-    console=True,
-)
+logger = setup_logging(level=config.execution.log_level, log_dir=config.paths.resolve_logs_dir(), console=True)
 
-# Verify SQLite connection & schema initialization
 async with AnalyzerDatabase(config.paths.resolve_database_path()) as _db_check:
     _prev_runs = await _db_check.list_executions(limit=5)
 
@@ -184,152 +165,219 @@ print(f"Python version : {{env_report['python_version']}}")
 print(f"Code source    : {{CODE_DIR}}")
 print(f"Storage folder : {{env_report['project_dir']}}")
 print(f"Free disk space: {{env_report['disk_free_gb']}} GB / {{env_report['disk_total_gb']}} GB")
-print(f"SQLite DB path : {{config.paths.resolve_database_path()}} (previous runs recorded: {{len(_prev_runs)}})")
-print("All dependencies and permissions verified. Proceed to Cell 2.")'''
+print(f"SQLite DB path : {{config.paths.resolve_database_path()}} (previous runs: {{len(_prev_runs)}})")
+print("Proceed to Cell 2 to probe platforms and choose categories.")'''
         ),
         new_markdown_cell(
-            """## Cell 2 — Dynamic KakaoPage Category Selection
+            """## Cell 2 — Multi-Platform Availability & Interactive Category Selection
 
-Automatically fetches all live categories and genres from KakaoPage (preserving Korean names, English translations, and exact category IDs). Select multiple categories, select all, and optionally exclude unwanted genres before proceeding."""
+Probes all 6 registered Korean platforms in parallel (with fault isolation), reports honest live accessibility & native popularity metrics, and lets you enable/disable platforms and pick or exclude categories organized by platform."""
         ),
         new_code_cell(
-            """# === CELL 2: DYNAMIC KAKAOPAGE CATEGORY SELECTION ===
-from src.database.database import AnalyzerDatabase
-from src.kakao.crawler import KakaoPageCrawler
-from src.ui.colab_ui import CategorySelectorWidget
+            """# === CELL 2: MULTI-PLATFORM AVAILABILITY & CATEGORY SELECTION ===
+import pandas as pd
+from IPython.display import display
 
-print("Fetching live categories and genres from KakaoPage...")
-async with AnalyzerDatabase(config.paths.resolve_database_path()) as db:
-    crawler = KakaoPageCrawler(config, db)
-    all_categories = await crawler.discover_and_store_categories()
+from src.multi_pipeline import MultiPlatformPipeline
+from src.platforms import get_default_registry
+from src.ui.colab_ui import MultiPlatformSelectorWidget
 
-print(f"Discovered {len(all_categories)} categories dynamically from KakaoPage.")
-category_selector = CategorySelectorWidget(all_categories)
-category_selector.show()"""
+registry = get_default_registry()
+all_platform_ids = registry.list_platform_ids()
+print(f"Probing live categories across {len(all_platform_ids)} platforms: {', '.join(all_platform_ids)}...")
+
+async with MultiPlatformPipeline(config, registry=registry) as _mp:
+    categories_by_platform, availability_by_platform = await _mp.discover_all_categories(all_platform_ids)
+
+avail_df = pd.DataFrame(
+    [
+        {
+            "Platform": pid,
+            "Status": rep.status.upper(),
+            "Accessible": rep.accessible,
+            "Categories": rep.categories_discovered,
+            "Popularity Metric": rep.popularity_metric_type,
+            "Note": "; ".join((rep.errors or rep.technical_limitations)[:1])[:120],
+        }
+        for pid, rep in availability_by_platform.items()
+    ]
+)
+display(avail_df)
+
+platform_selector = MultiPlatformSelectorWidget(categories_by_platform, availability_by_platform)
+platform_selector.show()"""
         ),
         new_markdown_cell(
-            """## Cell 3 — Discovery & Matching Configuration
+            """## Cell 3 — Per-Platform Discovery & Matching Configuration
 
-Adjust concurrency, retries, resume/refresh options, and Comick matching thresholds — or keep the sensible defaults and proceed straight to Cell 4."""
+Tune independent worker concurrency per platform, toggle Naver Webtoon `favoriteCount` enrichment, resume/refresh options, and Comick matching thresholds (sensible defaults pre-loaded)."""
         ),
         new_code_cell(
-            """# === CELL 3: DISCOVERY CONFIGURATION ===
+            """# === CELL 3: DISCOVERY & MATCHING CONFIGURATION ===
 from src.ui.colab_ui import DiscoveryConfigWidget
 
-selected_categories, excluded_category_ids = category_selector.get_resolved_selection()
-if not selected_categories:
-    raise ValueError("No categories selected in Cell 2! Please select at least one category above.")
+enabled_platforms, include_by_platform, exclude_by_platform = platform_selector.get_resolved_selection()
+if not enabled_platforms:
+    raise ValueError("No platforms enabled in Cell 2! Enable at least one platform above.")
 
-print(f"Confirmed {len(selected_categories)} categories (Excluded: {len(excluded_category_ids)}):")
-for _c in selected_categories:
-    print(f"  - [{_c.category_id}] {_c.display_label}")
+print(f"Enabled platforms ({len(enabled_platforms)}): {', '.join(enabled_platforms)}")
+for _p in enabled_platforms:
+    print(f"  - {_p}: {len(include_by_platform.get(_p, []))} selected, {len(exclude_by_platform.get(_p, []))} excluded")
 
 config_widget = DiscoveryConfigWidget(config)
 config_widget.show()"""
         ),
         new_markdown_cell(
-            """## Cell 4 — KakaoPage Crawling
+            """## Cell 4 — Parallel Multi-Platform Crawling
 
-Crawls every available page across all selected categories with controlled concurrency, transient empty-page recovery, uncapped Webtoon fallback, view-count normalization, and continuous SQLite checkpoints."""
+Crawls every selected category across all enabled platforms in parallel with independent rate limits, error isolation (one failing platform never stops the others), and continuous SQLite checkpoints."""
         ),
         new_code_cell(
-            """# === CELL 4: KAKAOPAGE CRAWLING ===
+            """# === CELL 4: PARALLEL MULTI-PLATFORM CRAWLING ===
+import asyncio
 from src.core.checkpoint import CheckpointManager
 from src.core.logger import attach_execution_log, detach_handler
 from src.core.progress import ProgressDisplay
 from src.database.database import AnalyzerDatabase
-from src.kakao.crawler import KakaoPageCrawler
+from src.database.models import PlatformAvailabilityReport
+from src.platforms import get_default_registry
+from src.platforms.base import PlatformCrawlOutcome, resolve_platform_category_selection
 from src.ui.colab_ui import ColabProgressTracker
 
 config = config_widget.apply_to_config()
-selected_categories, excluded_category_ids = category_selector.get_resolved_selection()
-selected_ids = [c.category_id for c in selected_categories]
+enabled_platforms, include_by_platform, exclude_by_platform = platform_selector.get_resolved_selection()
+registry = get_default_registry()
 
-colab_progress_kakao = ColabProgressTracker()
-progress_kakao = ProgressDisplay(
-    enabled=True,
-    use_rich_live=False,
-    callback=colab_progress_kakao.update,
-)
+selected_categories_by_platform = {}
+excluded_categories_by_platform = {}
+for _p in enabled_platforms:
+    res, exc = resolve_platform_category_selection(
+        categories_by_platform.get(_p, []),
+        include_ids=include_by_platform.get(_p, []),
+        exclude_ids=exclude_by_platform.get(_p, []),
+    )
+    selected_categories_by_platform[_p] = res
+    excluded_categories_by_platform[_p] = exc
+
+flat_sel = [c.qualified_id for plist in selected_categories_by_platform.values() for c in plist]
+flat_exc = [f"{p}::{cid}" for p, cids in excluded_categories_by_platform.items() for cid in cids]
+
+colab_progress_crawl = ColabProgressTracker()
+progress_crawl = ProgressDisplay(enabled=True, use_rich_live=False, callback=colab_progress_crawl.update)
+progress_crawl.metrics.set_phase(f"Crawling {len(enabled_platforms)} Platforms in Parallel")
+progress_crawl.metrics.total_categories_selected = len(flat_sel)
+
+category_integrity_reports = []
+crawl_availability = dict(availability_by_platform)
 
 async with AnalyzerDatabase(config.paths.resolve_database_path()) as db:
-    checkpoint_mgr = CheckpointManager(db, config)
-    current_execution, current_output_dir, current_resumed = await checkpoint_mgr.start_or_resume_execution(
-        selected_categories=selected_ids,
-        excluded_categories=excluded_category_ids,
+    ckpt = CheckpointManager(db, config)
+    current_execution, current_output_dir, current_resumed = await ckpt.start_or_resume_execution(
+        selected_categories=flat_sel or [f"{p}::NONE" for p in enabled_platforms],
+        excluded_categories=flat_exc,
         resume=config.execution.resume,
         fresh=not config.execution.resume,
     )
-    exec_log_handler = attach_execution_log(current_output_dir / "logs.txt", level=config.execution.log_level)
+    log_h = attach_execution_log(current_output_dir / "logs.txt", level=config.execution.log_level)
     try:
-        crawler = KakaoPageCrawler(config, db, progress=progress_kakao)
-        category_integrity_reports = await crawler.crawl_selected_categories(
-            selected_categories,
-            all_categories=all_categories,
-            excluded_category_ids=excluded_category_ids,
-            execution_id=current_execution.execution_id,
-            resume=config.execution.resume,
-            refresh_existing=config.execution.refresh_kakao_titles or True,
-        )
-        discovered_titles = await db.get_titles_for_execution(current_execution.execution_id)
-    finally:
-        detach_handler(exec_log_handler)
+        async def _run_one(pid: str):
+            sel = selected_categories_by_platform.get(pid, [])
+            if not sel:
+                return PlatformCrawlOutcome(platform=pid, availability=crawl_availability[pid])
+            try:
+                conn = registry.create(pid, config, db, progress=progress_crawl)
+                return await conn.crawl_categories(
+                    sel,
+                    all_categories=categories_by_platform.get(pid, []),
+                    excluded_category_ids=excluded_categories_by_platform.get(pid, []),
+                    execution_id=current_execution.execution_id,
+                    resume=config.execution.resume,
+                    refresh_existing=True,
+                )
+            except Exception as exc:
+                rep = PlatformAvailabilityReport(
+                    platform=pid, display_name=pid, enabled=True, accessible=False, status="failed", errors=[str(exc)]
+                )
+                return PlatformCrawlOutcome(platform=pid, availability=rep)
 
-kakao_metrics_snapshot = progress_kakao.metrics.to_dict()
-print(f"\\nKakaoPage crawl complete for execution {current_execution.execution_id}!")
-print(f"Unique titles stored in SQLite: {len(discovered_titles):,}")
-print(f"Execution output directory: {current_output_dir}")"""
+        outcomes = await asyncio.gather(*(_run_one(p) for p in enabled_platforms))
+        for out in outcomes:
+            crawl_availability[out.platform] = out.availability
+            category_integrity_reports.extend(out.category_integrity)
+            progress_crawl.metrics.categories_completed += len(selected_categories_by_platform.get(out.platform, []))
+        progress_crawl.refresh(force=True)
+        discovered_platform_titles = await db.get_platform_titles_for_execution(current_execution.execution_id)
+    finally:
+        detach_handler(log_h)
+
+crawl_metrics_snapshot = progress_crawl.metrics.to_dict()
+print(f"\\nMulti-platform crawl complete for execution {current_execution.execution_id}!")
+print(f"Total source listings saved in SQLite: {len(discovered_platform_titles):,}")
+for _p in enabled_platforms:
+    _av = crawl_availability[_p]
+    print(f"  - {_p:15s}: status={_av.status:<11s} titles={_av.titles_discovered:,} metric={_av.popularity_metric_type}")"""
         ),
         new_markdown_cell(
-            """## Cell 5 — Comick.dev Comparison
+            """## Cell 5 — Cross-Platform Duplicate Detection & Comick.dev Comparison
 
-Compares every discovered KakaoPage title against Comick.dev using parallel rate-limited requests, 5-stage matching (exact/KakaoID link -> alternative titles -> normalized -> RapidFuzz -> manual verification queue), and persistent SQLite caching."""
+Detects duplicate works across platforms (creating unified `work_id`s while preserving every source listing and isolating uncertain cross-platform pairs), then queries Comick.dev **once per unique work** using SQLite normalized-title caching."""
         ),
         new_code_cell(
-            """# === CELL 5: COMICK.DEV COMPARISON ===
+            """# === CELL 5: CROSS-PLATFORM DEDUPLICATION & COMICK.DEV COMPARISON ===
 from src.comick.search import ComickComparator
 from src.core.logger import attach_execution_log, detach_handler
 from src.core.progress import ProgressDisplay
 from src.database.database import AnalyzerDatabase
+from src.matching.deduplicator import CrossPlatformDeduplicator
 from src.ui.colab_ui import ColabProgressTracker
 
 colab_progress_comick = ColabProgressTracker()
-progress_comick = ProgressDisplay(
-    enabled=True,
-    use_rich_live=False,
-    callback=colab_progress_comick.update,
-)
+progress_comick = ProgressDisplay(enabled=True, use_rich_live=False, callback=colab_progress_comick.update)
 
 async with AnalyzerDatabase(config.paths.resolve_database_path()) as db:
-    discovered_titles = await db.get_titles_for_execution(current_execution.execution_id)
-    exec_log_handler = attach_execution_log(current_output_dir / "logs.txt", level=config.execution.log_level)
+    discovered_platform_titles = await db.get_platform_titles_for_execution(current_execution.execution_id)
+    log_h = attach_execution_log(current_output_dir / "logs.txt", level=config.execution.log_level)
     try:
+        deduper = CrossPlatformDeduplicator(config.deduplication)
+        dedup_outcome = deduper.deduplicate(discovered_platform_titles)
+        discovered_platform_titles = dedup_outcome.titles
+        cross_platform_matches = dedup_outcome.all_matches
+        if discovered_platform_titles:
+            await db.upsert_platform_titles(
+                discovered_platform_titles, execution_id=current_execution.execution_id, refresh_existing=True
+            )
+        if cross_platform_matches:
+            await db.save_cross_platform_matches(current_execution.execution_id, cross_platform_matches)
+
         comparator = ComickComparator(config, db, progress=progress_comick)
-        comick_results_map = await comparator.compare_titles(
-            discovered_titles,
+        comick_results_map = await comparator.compare_platform_titles(
+            discovered_platform_titles,
             refresh=config.execution.refresh_comick,
             compare_new_only=config.execution.compare_new_only,
         )
         comick_detail_restricted = comparator.detail_enrichment_restricted
     finally:
-        detach_handler(exec_log_handler)
+        detach_handler(log_h)
 
 comick_metrics_snapshot = progress_comick.metrics.to_dict()
-print(f"\\nComick comparison complete! Evaluated {len(comick_results_map):,} titles.")"""
+print(f"\\nDeduplication & Comick comparison complete!")
+print(f"Total listings: {len(discovered_platform_titles):,} -> Unified works: {dedup_outcome.unified_work_count:,}")
+print(f"Cross-platform matches: {len(dedup_outcome.confirmed_matches):,} confirmed, {len(dedup_outcome.uncertain_matches):,} uncertain")"""
         ),
         new_markdown_cell(
-            """## Cell 6 — Ranking, Validation & Google Drive Export
+            """## Cell 6 — Platform-Aware Popularity Ranking & Google Drive Export
 
-Ranks all titles by normalized KakaoPage view count descending (missing view counts placed at the bottom), exports Excel-compatible UTF-8-SIG CSV & `.xlsx` reports plus JSON metadata and integrity diagnostics to Google Drive, validates every file, and previews top results."""
+Exports separate platform-specific CSVs (for enabled sources only), combined `all_platform_titles.csv`, `not_found_on_comick.csv`, `comick_found.csv`, `uncertain_matches.csv`, `cross_platform_duplicates.csv`, `.xlsx`, and `platform_availability_report.json` to your timestamped Google Drive execution folder."""
         ),
         new_code_cell(
-            """# === CELL 6: RANKING AND EXPORT ===
+            """# === CELL 6: PLATFORM-AWARE RANKING & GOOGLE DRIVE EXPORT ===
 import pandas as pd
 from IPython.display import display
 
 from src.core.checkpoint import CheckpointManager
 from src.database.database import AnalyzerDatabase
-from src.export.reports import export_combined_historical_dataset, generate_full_execution_reports
+from src.export.multi_export import generate_multi_platform_reports
+from src.platforms import get_default_registry
 
 extra_notes = []
 if globals().get("comick_detail_restricted"):
@@ -339,102 +387,71 @@ if globals().get("comick_detail_restricted"):
     )
 
 async with AnalyzerDatabase(config.paths.resolve_database_path()) as db:
-    discovered_titles = await db.get_titles_for_execution(current_execution.execution_id)
-    comick_results_map = await db.get_comick_results_map([t.kakao_id for t in discovered_titles])
-
-    summary = generate_full_execution_reports(
+    discovered_platform_titles = await db.get_platform_titles_for_execution(current_execution.execution_id)
+    summary = generate_multi_platform_reports(
         current_output_dir,
         execution=current_execution,
         config=config,
-        selected_categories=selected_categories,
-        excluded_category_ids=excluded_category_ids,
-        titles=discovered_titles,
+        enabled_platforms=enabled_platforms,
+        selected_categories_by_platform=selected_categories_by_platform,
+        excluded_categories_by_platform=excluded_categories_by_platform,
+        titles=discovered_platform_titles,
         comick_map=comick_results_map,
+        availability_reports=crawl_availability,
         category_integrity=category_integrity_reports,
+        cross_platform_matches=cross_platform_matches,
+        registry=get_default_registry(),
         resumed=current_resumed,
-        total_raw_discovered=kakao_metrics_snapshot.get("titles_discovered", len(discovered_titles)),
-        duplicates_removed=kakao_metrics_snapshot.get("duplicate_titles_removed", 0),
-        metrics_snapshot={"kakao": kakao_metrics_snapshot, "comick": comick_metrics_snapshot},
+        metrics_snapshot={"crawl": crawl_metrics_snapshot, "comick": comick_metrics_snapshot},
         extra_integrity_notes=extra_notes,
     )
-
-    combined_hist_path = None
-    if config.execution.export_combined_history:
-        all_db_titles = await db.get_titles_for_execution(None)
-        all_db_comick = await db.get_comick_results_map([t.kakao_id for t in all_db_titles])
-        combined_hist_path = export_combined_historical_dataset(
-            config.paths.resolve_outputs_dir(),
-            all_db_titles,
-            all_db_comick,
-            timestamp_tag=current_execution.execution_id,
-        )
-
     final_status = "completed_with_warnings" if summary["integrity_report"]["warnings"] else "completed"
-    checkpoint_mgr = CheckpointManager(db, config)
-    await checkpoint_mgr.finalize_execution(
+    await CheckpointManager(db, config).finalize_execution(
         current_execution.execution_id,
-        total_titles=len(discovered_titles),
+        total_titles=len(discovered_platform_titles),
         status=final_status,
         notes="; ".join(summary["integrity_report"]["warnings"][:5]) or None,
     )
 
 totals = summary["totals"]
-print("=" * 65)
-print(f"EXECUTION COMPLETE: {current_execution.execution_id}")
-print("=" * 65)
-print(f"Total discovered (raw)   : {totals['total_discovered_raw']:,}")
-print(f"Total unique titles      : {totals['total_unique_titles']:,}")
-print(f"Found on Comick          : {totals['found_on_comick']:,} "
-      f"(Chapters: {totals['found_chapters_available']:,}, "
-      f"Incomplete: {totals['found_incomplete_coverage']:,}, "
-      f"No Chapters: {totals['found_no_chapters']:,})")
+print("=" * 70)
+print(f"MULTI-PLATFORM EXECUTION COMPLETE: {current_execution.execution_id}")
+print("=" * 70)
+print(f"Total source listings    : {totals['total_platform_listings']:,}")
+print(f"Unified unique works     : {totals['unique_unified_works']:,}")
+print(f"Cross-platform dupes     : {totals['cross_platform_confirmed_duplicates']:,} confirmed / {totals['cross_platform_uncertain_duplicates']:,} uncertain")
+print(f"Found on Comick          : {totals['found_on_comick']:,}")
 print(f"Not found on Comick      : {totals['not_found_on_comick']:,}")
-print(f"Uncertain matches        : {totals['uncertain_matches']:,}")
-print(f"Missing view counts      : {totals['missing_view_counts']:,}")
+print(f"Uncertain Comick matches : {totals['uncertain_matches']:,}")
 print(f"CSV Validation passed    : {summary['validation']['valid']}")
-print(f"\\nAll results saved to     : {current_output_dir}")
-if combined_hist_path:
-    print(f"Combined historical CSV  : {combined_hist_path}")
+print(f"\\nSaved to Google Drive    : {current_output_dir}")
 
-if summary["integrity_report"]["warnings"]:
-    print("\\nIntegrity Warnings:")
-    for w in summary["integrity_report"]["warnings"]:
-        print(f"  - {w}")
+print("\\n--- Per-Platform Summary ---")
+display(pd.DataFrame.from_dict(summary["by_platform"], orient="index"))
 
-print("\\n--- Top 15 Highest-Ranked Titles NOT Found on Comick ---")
+print("\\n--- Top 15 Titles NOT Found on Comick ---")
 nf_df = pd.read_csv(current_output_dir / "not_found_on_comick.csv", encoding="utf-8-sig")
 display(nf_df.head(15))
 
-print("\\n--- Top 15 Highest-Ranked Titles Overall ---")
-all_df = pd.read_csv(current_output_dir / "complete_ranked_results.csv", encoding="utf-8-sig")
-display(all_df.head(15))"""
+print("\\n--- Cross-Platform Duplicate Matches (Sample) ---")
+dup_df = pd.read_csv(current_output_dir / "cross_platform_duplicates.csv", encoding="utf-8-sig")
+display(dup_df.head(15))"""
         ),
     ]
 
-    nb = new_notebook(
+    return new_notebook(
         cells=cells,
         metadata={
-            "kernelspec": {
-                "display_name": "Python 3",
-                "language": "python",
-                "name": "python3",
-            },
-            "language_info": {
-                "name": "python",
-                "version": "3.11.0",
-            },
-            "colab": {
-                "name": "KakaoPage_Comick_Analyzer.ipynb",
-                "provenance": [],
-            },
+            "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+            "language_info": {"name": "python", "version": "3.11.0"},
+            "colab": {"name": "KakaoPage_Comick_Analyzer.ipynb", "provenance": []},
         },
     )
-    return nb
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate KakaoPage_Comick_Analyzer.ipynb")
-    parser.add_argument("--github-owner", default=None, help="GitHub username or org owning the repo")
+    parser = argparse.ArgumentParser(description="Generate Multi-Platform KakaoPage_Comick_Analyzer.ipynb")
+    parser.add_argument("--github-owner", default="elomda357", help="GitHub username or org owning the repo")
     parser.add_argument("--github-repo", default="KakaoPage_Comick_Analyzer", help="GitHub repository name")
     parser.add_argument("--github-branch", default="main", help="GitHub branch name")
     args = parser.parse_args()
@@ -450,7 +467,7 @@ def main() -> None:
     nbformat.validate(nb)
     with out_path.open("w", encoding="utf-8") as fh:
         nbformat.write(nb, fh)
-    print(f"Generated and validated Colab notebook: {out_path}")
+    print(f"Generated and validated multi-platform Colab notebook: {out_path}")
 
 
 if __name__ == "__main__":

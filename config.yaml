@@ -1,4 +1,4 @@
-# KakaoPage Discovery & Comick Coverage Analyzer — Configuration
+# Multi-Platform Korean Comics Discovery & Comick Coverage Analyzer — Configuration
 
 project:
   name: "KakaoPage_Comick_Analyzer"
@@ -10,6 +10,77 @@ paths:
   outputs_dir: "outputs"
   logs_dir: "logs"
 
+# Independent per-platform controls (concurrency, rate limit, retries, enrichment, enable/disable)
+platforms:
+  kakao_page:
+    enabled: true
+    display_name: "KakaoPage (카카오페이지)"
+    concurrency: 6
+    requests_per_second: 8.0
+    burst_size: 10
+    timeout_seconds: 20.0
+    max_retries: 4
+    fetch_details: false # Listing API already exposes exact integer view_count
+    max_pages_per_category: null
+
+  naver_webtoon:
+    enabled: true
+    display_name: "Naver Webtoon (네이버 웹툰)"
+    concurrency: 4
+    requests_per_second: 6.0
+    burst_size: 8
+    timeout_seconds: 20.0
+    max_retries: 4
+    fetch_details: true # Fetches exact favoriteCount (관심수) from /api/article/list/info; set false for rank-only ultra-fast mode
+    detail_concurrency: 6
+    max_pages_per_category: null
+
+  naver_series:
+    enabled: true
+    display_name: "Naver Series (네이버 시리즈)"
+    concurrency: 3
+    requests_per_second: 4.0
+    burst_size: 6
+    timeout_seconds: 20.0
+    max_retries: 4
+    fetch_details: false # Set true to also fetch detail page download counts (slower for thousands of titles)
+    detail_concurrency: 4
+    max_pages_per_category: null
+
+  kakao_webtoon:
+    enabled: true
+    display_name: "Kakao Webtoon (카카오웹툰 — Migrated Hub)"
+    concurrency: 4
+    requests_per_second: 6.0
+    burst_size: 8
+    timeout_seconds: 20.0
+    max_retries: 4
+    fetch_details: false
+    max_pages_per_category: null
+
+  mrblue:
+    enabled: true
+    display_name: "MrBlue (미스터블루)"
+    concurrency: 3
+    requests_per_second: 4.0
+    burst_size: 6
+    timeout_seconds: 20.0
+    max_retries: 4
+    fetch_details: false
+    max_pages_per_category: null
+
+  ridi:
+    enabled: true
+    display_name: "RIDI (리디북스)"
+    concurrency: 2
+    requests_per_second: 2.0
+    burst_size: 4
+    timeout_seconds: 20.0
+    max_retries: 2
+    fetch_details: false
+    max_pages_per_category: null
+
+# Detailed KakaoPage BFF settings (also used by legacy KakaoPageCrawler)
 kakao:
   base_url: "https://bff-page.kakao.com"
   web_url: "https://page.kakao.com"
@@ -27,10 +98,10 @@ kakao:
   retry_backoff_max: 20.0
   empty_page_retries: 3
   fetch_details_for_missing_views: true
-  fetch_all_details: false # Set true to fetch episode counts / authors / descriptions for every title
-  enable_uncapped_webtoon_fallback: true # Automatically use uncapped Webtoon ALL (subcat=0) if a Webtoon subcategory hits a server offset cutoff
-  enable_multi_slice_fallback: true # Supplement capped categories using PRODUCT_LATEST + completed slices
-  max_pages_per_category: null # null = crawl ALL pages until confirmed end-of-pagination; set integer only for bounded tests
+  fetch_all_details: false
+  enable_uncapped_webtoon_fallback: true
+  enable_multi_slice_fallback: true
+  max_pages_per_category: null
 
 comick:
   api_base_url: "https://api.comick.dev"
@@ -39,23 +110,28 @@ comick:
   preferred_language: "en"
   search_concurrency: 4
   detail_concurrency: 4
-  requests_per_second: 3.0 # Comick allows ~200 req/window; 3.0 req/s is fast yet polite
+  requests_per_second: 3.0
   burst_size: 6
   timeout_seconds: 20.0
   max_retries: 4
   retry_backoff_base: 1.5
   retry_backoff_max: 30.0
   min_ratelimit_remaining_pause: 5
-  cache_ttl_days: 7 # Skip re-querying already verified titles unless refresh_comick is enabled
+  cache_ttl_days: 7
 
 matching:
-  very_high_confidence_threshold: 95.0 # Auto-accepted as Found
-  high_confidence_threshold: 85.0      # High confidence (review recommended if below auto_accept_threshold)
-  possible_match_threshold: 70.0       # Below this -> Not found on Comick
-  auto_accept_threshold: 95.0          # Minimum score to classify automatically as Found (default 95.0)
-  incomplete_chapter_gap_ratio: 0.20   # If Kakao episode count known and Comick chapters trail by >20% (and >=5 ch), mark Incomplete Coverage
+  very_high_confidence_threshold: 95.0
+  high_confidence_threshold: 85.0
+  possible_match_threshold: 70.0
+  auto_accept_threshold: 95.0
+  incomplete_chapter_gap_ratio: 0.20
   incomplete_chapter_min_gap: 5
-  verify_top_candidates_via_detail: true # Fetch /comic/{slug} to check exact KakaoPage URL link & chapter coverage
+  verify_top_candidates_via_detail: true
+
+deduplication:
+  auto_merge_threshold: 95.0      # Exact / edition-stripped / author-corroborated cross-platform match -> unified work_id
+  uncertain_review_threshold: 78.0 # Fuzzy cross-platform match below auto_merge -> logged for manual review in cross_platform_duplicates.csv
+  author_boost: 8.0                # Bonus when normalized Korean author names overlap across platforms
 
 execution:
   resume: true

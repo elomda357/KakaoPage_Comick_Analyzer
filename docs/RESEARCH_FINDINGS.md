@@ -1,79 +1,58 @@
-# Phase 1 Technical Research Findings — KakaoPage & Comick.dev
+# Multi-Platform Live Research Findings — Korean Webtoon/Comics Platforms & Comick.dev
 
 **Investigation Date:** 2026-12-23  
-**Method:** Live browser inspection via Chrome DevTools network traffic capture + direct Python HTTP verification against live endpoints.
+**Method:** Live HTTP verification + Chrome DevTools inspection against real public endpoints. Zero invented endpoints or bypassed access gates.
 
 ---
 
-## 1. KakaoPage (`https://page.kakao.com/`)
+## Executive Platform Availability Matrix
 
-### Architecture & Live Endpoints
-KakaoPage's web frontend is a Next.js application communicating with a public Backend-for-Frontend (BFF) REST API at `https://bff-page.kakao.com/`. Direct HTTP requests succeed with `HTTP 200` using standard browser headers (`User-Agent`, `Referer: https://page.kakao.com/`, `Origin: https://page.kakao.com`) without requiring login cookies or browser automation.
-
-| Purpose | Endpoint | Method | Verified Behavior |
-|---|---|---|---|
-| Root menus & screens | `https://bff-page.kakao.com/api/gateway/view/v2/subtab/list` | `GET` | Dynamically returns all root sections (`10000` 추천, `10010` 웹툰, `10011` 웹소설, `10016` 책) and their `screen_list` entries, including `landing_type: "GENRE"` screens (`screen_uid` 82, 84, 80) and official `translate_property.title.en`. |
-| Subcategory list & paginated catalog | `https://bff-page.kakao.com/api/gateway/view/v1/landing/genre` | `GET` | Params: `category_uid`, `subcategory_uid`, `sort_type` (`UPDATE` / `PRODUCT_LATEST`), `is_complete` (`false` / `true`), `screen_uid`, `page` (0-indexed, 24 items/page). |
-| Title overview / detail | `https://bff-page.kakao.com/api/gateway/api/v1/content/overview?series_id={id}` | `GET` | Returns exact `service_property.view_count`, `on_sale_count` (episode count), `authors`, `on_issue`, `description`, `related_series` (webtoon/webnovel link), `rating_count`, `rating_sum`. |
-
-### Live Discovered Categories (Snapshot at Research Time)
-All categories are discovered dynamically at runtime (none are hardcoded):
-
-- **웹툰 (Comic, `category_uid=10`, `screen_uid=82`) — 22,690 total titles:**
-  - `115` 판타지 (Fantasy): 2,496
-  - `116` 드라마 (Drama): 4,401
-  - `121` 로맨스 (Romance): 6,224
-  - `69` 로판 (Romance Fantasy): 3,179
-  - `112` 무협 (Martial Arts): 1,808
-  - `122` 액션 (Action): 1,615
-  - `119` BL (BL): 2,967
-  - *Note:* Subcategory totals sum to exactly 22,690 (including paperback/단행본, complete editions/완전판, licensed manhua/manga).
-- **웹소설 (Novel, `category_uid=11`, `screen_uid=84`) — 79,140 total titles:**
-  - `86` 판타지 (Fantasy): 13,587
-  - `120` 현판 (Modern Fantasy): 10,796
-  - `89` 로맨스 (Romance): 28,410
-  - `117` 로판 (Romance Fantasy): 13,097
-  - `87` 무협 (Martial Arts): 5,104
-  - `123` BL (BL): 8,146
-- **책 (Book, `category_uid=16`, `screen_uid=80`) — 30,786 total titles:**
-  - `84` 국내소설, `131` 해외소설, `126` 시/에세이, `51` 경제경영, `128` 자기계발, `127` 인문, `129` 과학/IT, `130` 라이프, `113` 학습/교양만화.
-
-### Pagination Behavior & Critical Edge Cases Discovered
-1. **0-Indexed Pages (`page=0, 1, 2, ...`, 24 items/page):**
-   - `page=0` returns `total_count`, `subcat_opt`, `sort_opt`, `is_end`, `display_ad`, and 24 items.
-   - `page >= 1` omits `total_count` on normal responses and returns `is_end: false` until the final page (`is_end: true`).
-2. **Genuine End-of-Pagination vs. Premature Backend Cutoff / Transient Empty Page:**
-   - Genuine end: final page has `1..24` items and `is_end: true` (at `page == ceil(total_count / 24) - 1`), and subsequent pages return `list: []`, `is_end: true`, `total_count: None`, with `display_ad` present.
-   - Premature empty / backend cutoff: On certain deep offsets (notably >~200–205 pages / ~4,800–4,950 items on filtered subcategories like Webtoon Romance, Webnovel, or Book, OR during upstream BFF slowness), KakaoPage returns HTTP 200 with `result_code: 0`, `list: []`, `is_end: true`, **`total_count: 0`**, and **`display_ad` omitted**.
-   - **Verified Breakthrough for Webtoons:** `Webtoon ALL (category_uid=10, subcategory_uid=0)` has **no 5,000-item cutoff** — it paginates cleanly all the way to `page=945` (all **22,690** webtoons!), and every returned item contains its `sub_category_uid`.
-   - **Engine Strategy:**
-     1. Retry suspicious `list=[] & total_count==0 & no display_ad` responses with exponential backoff before concluding a cutoff.
-     2. For Webtoon subcategories that hit a persistent server cutoff (e.g., Romance > 5,000), automatically fall back to scanning uncapped `category_uid=10, subcategory_uid=0` filtered by the selected `sub_category_uid`s to guarantee 100% completeness.
-     3. For non-Webtoon categories hitting a persistent cutoff (e.g., large Webnovel/Book subcategories), optionally supplement with alternate slices (`sort_type=PRODUCT_LATEST`, `is_complete=true`) and transparently report exact `discovered / expected` counts and cutoff warnings in `summary.json`.
-
-### View Counts & Popularity Metrics
-- KakaoPage's BFF API returns **exact integer view counts** directly in `service_property.view_count` (e.g., `797075319` for *나 혼자만 레벨업* / Solo Leveling).
-- The web UI formats these integers into Korean abbreviated strings (`만`, `천`, `억`, etc.).
-- Our popularity module parses both native integers/floats and Korean/English formatted strings (`1만`, `2.5만`, `1천`, `3.2천`, `1.5억`, `12,345`, `13.056 million`), preserving `view_count_raw` and `view_count`, and never fabricating values when missing.
-- Ratings (`rating_sum`, `rating_count`), comments (`comment_count`), and bookmarks (`bookmark_count`) are strictly separated from `view_count`.
+| Platform (`platform_id`) | Live Accessibility | Dynamic Categories | Pagination | Popularity Metric Exposed (Exact Type) | Auth / Access Notes |
+|---|---|---|---|---|---|
+| **KakaoPage** (`kakao_page`) | **Accessible** (`HTTP 200` JSON BFF) | Yes — 25 live categories (Webtoon, Webnovel, Book + genres) | 0-indexed `page=0..is_end` (24/page) + uncapped `10:0` fallback | `kakao_views` (exact integer `service_property.view_count`) | None (public BFF endpoints). Filtered subcats >~5k may hit offset cutoff; recovered via uncapped `10:0` for Webtoons. |
+| **Naver Webtoon** (`naver_webtoon`) | **Accessible** (`HTTP 200` JSON API) | Yes — 10 live genres (`PURE`, `FANTASY`, `ACTION`, `DRAMA`, `DAILY`, `COMIC`, `THRILL`, `HISTORICAL`, `SPORTS`, `SENSIBILITY`) + `WEEKDAY` + `FINISHED` | 1-indexed `page=1..pageInfo.totalPages` (25/page genre, 45/page finished) | `naver_favorite_count` (`관심수` via `/api/article/list/info?titleId=...`) + `naver_popularity_rank` (`order=USER` rank) + `star_score` | None (public JSON API). **Important:** `viewCount` in Naver's list JSON is always `0` — NEVER treated as real views. |
+| **Naver Series** (`naver_series`) | **Accessible** (`HTTP 200` SSR HTML) | Yes — dynamically parsed Comic genres (`순정`, `드라마`, `소년`, `무협`, `BL`) & Novel genres (`로맨스`, `로판`, `판타지`, `현판`, `무협`, `미스터리`, `라이트노벨`, `BL`) | 1-indexed `?page=1..N` (25 items/page) | `naver_series_sales_rank` (`orderTypeCode=sale` rank) + `star_score` (`em.score_num`); optional `naver_series_downloads` from detail page (`6,043만` etc.) | None (public SSR HTML). Listing pages expose sales-order ranking & rating; exact download counts require detail page fetches. |
+| **Kakao Webtoon** (`kakao_webtoon`) | **Migrated Hub Accessible** (`bff-page.kakao.com`); Legacy standalone **Terminated 2026-11-09** (`HTTP 510`) | Yes — dynamically discovers live Kakao Webtoon collections (`screen_uid=188`, `screen_uid=187`, and Home Kakao Webtoon sections) | 0-indexed `page=0..is_end` (25/page) via `landing/series/poster` | `kakao_webtoon_views` (exact integer `service_property.view_count` on migrated hub) | Standalone `webtoon.kakao.com` / `gateway-kw.kakao.com` terminated on **2026-11-09** (`errorCode: 510 SERVICE_TERMINATED / LIBRARY_MODE_NOT_ALLOWED`), merging ~16,000 IPs into KakaoPage's `카카오웹툰` channel. Connector probes legacy status honestly and crawls the official migrated hub. |
+| **MrBlue** (`mrblue`) | **Accessible** (`HTTP 200` SSR HTML) | Yes — dynamically parsed Webtoon genres (`all`, `bl`, `romance`, `erotic`, `action`, `gl`, `drama`, `fantasy`) + Comic genres (`action-fantasy`, `heroism`, `romance`, `bl`, `adult`) | Webtoon: `/webtoon/genre/{slug}/{page}` (100 on p1, 20 on p2..N until empty). Comic: `/comic/list?...&page={page}` (120/page) | `mrblue_views` (exact Korean view count `<span class="view">640.4만</span>` / `263.1만`, parsed into exact integer!) | None for catalog metadata/titles/views. Adult (`19+`) thumbnails show placeholder without login, while Korean titles, authors, IDs, and view counts remain publicly accessible. |
+| **RIDI (Ridi Books)** (`ridi`) | **Cloudflare-Gated** (`HTTP 403 Just a moment...`) | Blocked on automated HTTP (`ridibooks.com`, `api.ridibooks.com`, `book-api.ridibooks.com` all return Cloudflare 403) | Offset/limit supported if authorized/un-gated | `ridi_review_count` / `ridi_bestseller_rank` (**NEVER labeled as views**) | Protected by Cloudflare anti-bot challenge (`HTTP 403`). Connector **never attempts to bypass Cloudflare**; detects 403 cleanly, records honest `unavailable` status in `platform_availability_report.json`, and allows all other platforms to continue uninterrupted. |
 
 ---
 
-## 2. Comick.dev (`https://comick.dev/`)
+## Platform-Specific Verified Endpoints
 
-### Architecture & Live Public API
-The legacy `api.comick.io` domain timed out during testing, while **`https://api.comick.dev`** is live, fast, and directly accessible via HTTP JSON without Cloudflare blocking when using a standard browser `User-Agent`.
+### 1. KakaoPage (`kakao_page`)
+- `GET https://bff-page.kakao.com/api/gateway/view/v2/subtab/list`
+- `GET https://bff-page.kakao.com/api/gateway/view/v1/landing/genre?category_uid={c}&subcategory_uid={s}&sort_type=UPDATE&is_complete=false&screen_uid={scr}&page={p}`
+- `GET https://bff-page.kakao.com/api/gateway/api/v1/content/overview?series_id={id}`
+- **Pagination Note:** Filtered subcategories >~5,000 items can return a cutoff payload (`list=[]`, `total_count=0`, `display_ad` omitted). `Webtoon ALL (10:0)` paginates cleanly through all 946 pages (22,690 works) and is used as an automatic recovery fallback.
 
-| Purpose | Endpoint | Method | Verified Behavior |
-|---|---|---|---|
-| Title search | `https://api.comick.dev/v1.0/search?q={query}&limit=15&t=true` | `GET` | Supports Korean Hangul queries directly! Setting `t=true` returns full `md_titles` arrays (Korean `ko`, Romanized `ko-ro`, English `en`, Japanese `ja`, Chinese `zh`, etc.), `id`, `hid`, `slug`, `title`, `country`, `last_chapter`, `translation_completed`, `status`. |
-| Comic details | `https://api.comick.dev/comic/{slug}` | `GET` | Returns `comic` metadata including `chapter_count`, `last_chapter`, `translation_completed`, `langList`, and **`comic.links.urls.raw`**, which frequently contains direct KakaoPage URLs (`https://page.kakao.com/content/{series_id}`) enabling 100% deterministic ID verification! |
-| Chapter & scanlation groups | `https://api.comick.dev/comic/{hid}/chapters?lang=en&limit=20` (and unfiltered fallback) | `GET` | Returns `total` chapter count, latest chapters (`chap`), `lang`, `group_name`, and `md_chapters_groups[].md_groups.title`. |
+### 2. Naver Webtoon (`naver_webtoon`)
+- `GET https://comic.naver.com/api/webtoon/titlelist/genre?genre={CODE}&page={page}&order=USER`
+  - Verified live genres & counts: `PURE` (1,265), `FANTASY` (767), `ACTION` (360), `DRAMA` (788), `DAILY` (216), `COMIC` (236), `THRILL` (424), `HISTORICAL` (119), `SPORTS` (71), `SENSIBILITY` (68).
+- `GET https://comic.naver.com/api/webtoon/titlelist/weekday?order=USER` (Mon–Sun ongoing serialization)
+- `GET https://comic.naver.com/api/webtoon/titlelist/finished?page={page}&order=USER` (3,229 completed webtoons across 72 pages)
+- `GET https://comic.naver.com/api/article/list/info?titleId={titleId}` -> returns exact `favoriteCount` (관심수 / subscribers), `curationTagList`, `finished`, `publishDayOfWeekList`, `age`.
 
-### Rate Limits & Important Limitations Discovered
-1. **Explicit Rate-Limit Headers:** Comick returns `x-ratelimit-limit: 200`, `x-ratelimit-remaining`, and `x-ratelimit-reset`. Our client enforces polite concurrency + per-domain rate limiting and dynamically pauses if `x-ratelimit-remaining` drops low or HTTP `429` occurs.
-2. **Intermittent Cloudflare Protection on Optional Detail/Chapter Endpoints:** During live testing, `https://api.comick.dev/v1.0/search?q=...&t=true` consistently served `HTTP 200 JSON` openly (including full `md_titles`, `last_chapter`, `slug`, `hid`, `country`, and `translation_completed`), whereas `/comic/{slug}` and `/comic/{hid}/chapters` intermittently returned `HTTP 403` (Cloudflare anti-bot challenge). In strict compliance with security rules, the client **never attempts to bypass Cloudflare**; instead, upon receiving HTTP 403 on optional detail/chapter endpoints, it trips a run-local circuit breaker, logs a clear notice, and relies cleanly on `/v1.0/search` metadata without fabricating scanlation groups.
-3. **Multi-Origin Catalog on KakaoPage:** KakaoPage hosts Korean manhwa (`kr`), Chinese manhua (`cn`, e.g. *성무신결* / Star Martial God Technique), and Japanese manga (`jp`, e.g. *초인X* / Choujin X). Therefore, Comick searches must **not** filter strictly by `country=kr`.
-3. **Edition Tags on KakaoPage Titles:** Many KakaoPage titles append edition brackets such as `[19세 완전판]`, `[단행본]`, `[개정판]`, `[스크롤]`, `[외전]`. Searching both the original title and the edition-stripped base title dramatically increases recall.
-4. **Webnovel Limitation:** Comick.dev is primarily a comic/manga/manhwa/manhua tracker, not a webnovel database. Searching KakaoPage Webnovels (`category_uid=11`) or Books (`category_uid=16`) against Comick may match their comic adaptation (if one exists) or return `Not found on Comick`. The analyzer preserves KakaoPage's root category clearly so users can interpret results accurately.
-5. **Coverage Interpretation:** A missing entry is always labeled `Not found on Comick` (never "Never translated"). Entries found on Comick are distinguished into: `Found - Chapters Available`, `Found - Incomplete Coverage`, and `Found - No Chapters Available`, while uncertain candidates (70–94% default) are routed to `uncertain_matches.csv`.
+### 3. Naver Series (`naver_series`)
+- `GET https://series.naver.com/comic/categoryProductList.series?categoryTypeCode=genre&genreCode={code}&orderTypeCode=sale&page={page}`
+- `GET https://series.naver.com/novel/categoryProductList.series?categoryTypeCode=genre&genreCode={code}&orderTypeCode=sale&page={page}`
+- `GET https://series.naver.com/comic/detail.series?productNo={id}` (optional detail fetch exposing exact download/interest count like `6,043만`).
+
+### 4. Kakao Webtoon (`kakao_webtoon`)
+- Legacy standalone check: `GET https://gateway-kw.kakao.com/section/v2/timetables/days?placement=timetable_mon` -> returns `HTTP 510 SERVICE_TERMINATED (LIBRARY_MODE_NOT_ALLOWED)` following Kakao Entertainment's official **2026-11-09** consolidation into KakaoPage.
+- Official migrated hub: `GET https://bff-page.kakao.com/api/gateway/view/v1/layout?screen_uid=188` (and `187` / `46`) dynamically discovers Kakao Webtoon landing collections, paginated via `GET https://bff-page.kakao.com/api/gateway/view/v1/landing/series/poster?reference={ref}&page={p}`.
+
+### 5. MrBlue (`mrblue`)
+- Dynamic Webtoon genres: `GET https://www.mrblue.com/webtoon/genre/all` -> discovers `/webtoon/genre/{slug}` (`bl`, `romance`, `erotic`, `action`, `gl`, `drama`, `fantasy`), paginated via `/webtoon/genre/{slug}/{page}`.
+- Dynamic Comic genres: `GET https://www.mrblue.com/comic/list` -> discovers `/comic/list?genre={GENRE}&genreIds={ID}`, paginated via `&page={page}`.
+- Each card (`li[data-pid]`) directly exposes Korean title, authors, completion badge (`완결`), and Korean abbreviated view count (`<span class="view">640.4만</span>`).
+
+### 6. RIDI (`ridi`)
+- `https://ridibooks.com/webtoon`, `https://api.ridibooks.com/v2/...`, and `https://book-api.ridibooks.com/...` all returned `HTTP 403` (`<title>Just a moment...</title>` — Cloudflare anti-bot challenge).
+- Treated transparently as unavailable unless accessed in an authorized environment without anti-bot blocking.
+
+---
+
+## Comick.dev (`https://api.comick.dev/`)
+- `GET https://api.comick.dev/v1.0/search?q={query}&limit=15&t=true`: consistently **HTTP 200 JSON**, supports Korean queries directly, returns `id`, `hid`, `slug`, `title`, `country`, `last_chapter`, `translation_completed`, and full multilingual `md_titles`. Rate-limited via `x-ratelimit-limit: 200` / `x-ratelimit-remaining`.
+- `GET https://api.comick.dev/comic/{slug}` & `/comic/{hid}/chapters`: intermittently Cloudflare-gated (`HTTP 403`); handled cleanly via run-local circuit breaker without attempting any bypass.

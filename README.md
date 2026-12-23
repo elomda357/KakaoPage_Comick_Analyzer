@@ -1,159 +1,128 @@
-# KakaoPage Discovery & Comick Translation Coverage Analyzer
+# Multi-Platform Korean Comics Discovery & Comick Translation Coverage Analyzer
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/elomda357/KakaoPage_Comick_Analyzer/blob/main/notebooks/KakaoPage_Comick_Analyzer.ipynb)
 
-A standalone, high-performance, checkpoint-resilient discovery and translation-coverage analysis platform that dynamically crawls KakaoPage (`https://page.kakao.com/`), normalizes Korean view counts, compares every discovered title against Comick.dev (`https://comick.dev/`), and exports popularity-ranked CSV and Excel-compatible reports into timestamped directories.
+A modular, extensible, fault-isolated **multi-platform Korean webtoon & comics discovery engine** that crawls multiple independent Korean platforms in parallel, preserves each platform's exact popularity metric type without conflating incompatible metrics, detects cross-platform duplicates, compares unique works against Comick.dev, and exports ranked UTF-8-SIG CSV and Excel reports into timestamped directories.
 
-Runs identically on **Windows / Linux / macOS (Local & Remote VPS)** and **Google Colab** using one shared codebase (`src/`).
-
----
-
-## Key Features
-
-- **Dynamic Category & Genre Discovery:** Queries KakaoPage's live BFF navigation and genre APIs — zero hardcoded category lists. Preserves Korean category names, official English translations, and composite `category_id`s (`category_uid:subcategory_uid`).
-- **Flexible Include / Exclude Selection:** Select one category, multiple categories, all categories, or any root + exclude combination via interactive CLI, CLI flags, or Google Colab `ipywidgets`.
-- **Full-Catalog Resilient Pagination:** Automatically crawls every page until confirmed end-of-pagination, distinguishes transient/cutoff empty responses (`total_count=0`, missing `display_ad`) from real end-of-pagination, retries recoverable errors, and automatically uses KakaoPage's uncapped Webtoon ALL (`10:0`) fallback if a large Webtoon subcategory (such as Romance, >6,000 titles) hits a filtered server offset cutoff.
-- **Accurate Korean Popularity Extraction:** Extracts exact integer view counts directly from KakaoPage's `service_property.view_count` (never confusing ratings, likes, or comments with views) and includes a complete Korean/English unit parser (`1만`, `2.5만`, `3.2천`, `1.5억`, `13.056 million`, commas, missing values). Missing view counts are never fabricated and are placed strictly at the bottom of rankings.
-- **5-Stage Comick.dev Title Matching Engine:**
-  1. **Stage 1:** Exact original Korean title or deterministic KakaoPage URL ID verification via Comick's `/comic/{slug}` `links.urls.raw`.
-  2. **Stage 2:** Alternative title exact matching and KakaoPage edition-tag-stripped matching (`[19세 완전판]`, `[단행본]`, `[개정판]`, etc.).
-  3. **Stage 3:** Deep Unicode NFKC / punctuation / spacing / hyphen normalization.
-  4. **Stage 4:** Guarded RapidFuzz similarity scoring across all Comick multilingual titles (`md_titles`).
-  5. **Stage 5:** Configurable confidence thresholds separating **Found** (`Chapters Available`, `Incomplete Coverage`, `No Chapters Available`), **Not found on Comick**, and **Uncertain - Manual Verification** (exported with similarity scores and reasons).
-- **Async Performance & Polite Rate Limiting:** Built on `asyncio` + `httpx` (HTTP/2 connection pooling) with separate concurrency semaphores, per-domain token-bucket rate limiters, and dynamic Comick `x-ratelimit-remaining` / HTTP 429 cooldown handling.
-- **SQLite Checkpoints & Resume:** Persistent `aiosqlite` database (WAL mode, safe single-loop async writes) saves completed pages and verified Comick matches continuously so interrupted Colab or local runs resume cleanly without losing progress.
-- **Timestamped Exports:** Every run writes to a separate `executions/YYYY-MM-DD_HHMMSS/` directory (never overwriting previous runs) with UTF-8-SIG CSVs (Excel-safe Korean Unicode), optional `.xlsx` workbook, JSON metadata, integrity diagnostics, and `logs.txt`.
+Runs identically on **Windows / Linux / macOS (Local & Remote VPS)** and **Google Colab (zero manual uploads via GitHub auto-sync)** using one shared codebase (`src/`).
 
 ---
 
-## Project Structure
+## Supported Platforms & Live Capabilities
+
+Adding a new platform requires only implementing a `PlatformConnector` subclass under `src/platforms/<platform>/` and registering it in `PlatformRegistry` — no core application rewrite needed.
+
+| Platform ID | Platform | Live Status | Popularity Metric Type (Strictly Preserved) | Notes |
+|---|---|---|---|---|
+| `kakao_page` | KakaoPage (카카오페이지) | Live (`HTTP 200` JSON) | `kakao_views` (exact integer views) | 25 dynamic categories; uncapped `10:0` fallback recovers 100% of Webtoons. |
+| `naver_webtoon` | Naver Webtoon (네이버 웹툰) | Live (`HTTP 200` JSON) | `naver_favorite_count` (`관심수`) or `naver_popularity_rank` | 10 genres + Weekday + Finished. Never mislabels Naver's `viewCount=0` as views. |
+| `naver_series` | Naver Series (네이버 시리즈) | Live (`HTTP 200` HTML) | `naver_series_sales_rank` (+ optional `naver_series_downloads`) | Dynamic Comic & Novel genres with sales-order ranking & star ratings. |
+| `kakao_webtoon` | Kakao Webtoon (카카오웹툰) | Migrated Hub Live (`bff-page`) | `kakao_webtoon_views` (exact integer views) | Standalone `webtoon.kakao.com` terminated 2026-11-09 (`510 SERVICE_TERMINATED`); connector crawls official migrated `카카오웹툰` hub collections. |
+| `mrblue` | MrBlue (미스터블루) | Live (`HTTP 200` HTML) | `mrblue_views` (Korean abbreviated views parsed to int) | Dynamic Webtoon & Comic genres with full pagination & completion tags. |
+| `ridi` | RIDI (리디북스) | Cloudflare-Gated (`HTTP 403`) | `ridi_review_count` / `ridi_bestseller_rank` | Detects Cloudflare HTTP 403 honestly without bypassing; other enabled platforms continue uninterrupted. |
+
+See [docs/RESEARCH_FINDINGS.md](docs/RESEARCH_FINDINGS.md) for complete endpoint and limitation documentation.
+
+---
+
+## Architecture
 
 ```text
 KakaoPage_Comick_Analyzer/
-├── main.py                              # Local & remote CLI entry point
-├── config.yaml                          # Configurable concurrency, retries, thresholds, paths
+├── main.py                              # Multi-platform CLI & interactive terminal selector
+├── config.yaml                          # Per-platform concurrency, rate limits, thresholds
 ├── requirements.txt                     # Python dependencies
-├── README.md                            # Project documentation
-├── docs/
-│   └── RESEARCH_FINDINGS.md             # Live KakaoPage & Comick.dev reverse-engineering report
 ├── notebooks/
-│   └── KakaoPage_Comick_Analyzer.ipynb  # 6-cell Google Colab runner
+│   └── KakaoPage_Comick_Analyzer.ipynb  # 6-cell GitHub-linked Google Colab notebook
 ├── scripts/
-│   └── generate_notebook.py             # Reproducible nbformat notebook builder
+│   └── generate_notebook.py             # Reproducible nbformat generator
 ├── src/
-│   ├── pipeline.py                      # Shared end-to-end async pipeline
-│   ├── core/                            # Config, structured logging, rate limiter, checkpoint, progress
-│   ├── database/                        # Dataclasses & async SQLite (aiosqlite) store
-│   ├── kakao/                           # BFF client, dynamic categories, pagination, parser, popularity
-│   ├── comick/                          # Comick API client, cached search, 5-stage matching engine
-│   ├── export/                          # Popularity ranking, UTF-8-SIG CSV/XLSX, JSON summaries
-│   ├── ui/                              # Interactive terminal selector & optional Colab widgets
-│   └── utils/                           # Unicode/title normalization & retry classification
-└── tests/                               # Comprehensive unit & live integration tests
+│   ├── multi_pipeline.py                # Fault-isolated parallel multi-platform orchestrator
+│   ├── pipeline.py                      # Legacy single-platform KakaoPage pipeline
+│   ├── platforms/
+│   │   ├── __init__.py                  # Extensible PlatformRegistry
+│   │   ├── base.py                      # PlatformConnector ABC & category selection resolver
+│   │   ├── kakao_page/connector.py
+│   │   ├── naver_webtoon/connector.py
+│   │   ├── naver_series/connector.py
+│   │   ├── kakao_webtoon/connector.py
+│   │   ├── mrblue/connector.py
+│   │   └── ridi/connector.py
+│   ├── matching/deduplicator.py         # Cross-platform duplicate detection & unified work_id
+│   ├── comick/                          # Comick.dev client, 5-stage matching, normalized-title cache
+│   ├── database/                        # Unified multi-platform async SQLite (aiosqlite + WAL)
+│   ├── export/                          # Metric-safe per-platform & combined CSV/XLSX/JSON exporters
+│   ├── ui/                              # Terminal & Colab interactive multi-platform widgets
+│   └── utils/                           # Normalization, Korean edition-tag stripping, retries
+└── tests/                               # Unit & live integration test suites
 ```
 
 ---
 
-## Installation (Local / Remote Linux / Windows)
-
-**Requirements:** Python 3.11+ (tested on Python 3.12).
+## Quick Start — Local / VPS CLI
 
 ```bash
 cd KakaoPage_Comick_Analyzer
 pip install -r requirements.txt
-```
 
----
-
-## Usage — Local & Remote Execution
-
-### 1. Interactive Category Selection Mode (Recommended)
-```bash
+# 1. Interactive multi-platform category selector
 python main.py
-```
-Discovers live KakaoPage categories, opens the interactive selector (toggle by numbers or IDs, `webtoons`, `all`, `ex <nums>`, `clear`, `start`), crawls all pages, compares against Comick.dev, and saves timestamped reports to `outputs/executions/YYYY-MM-DD_HHMMSS/`.
 
-### 2. List Live KakaoPage Categories & IDs
-```bash
-python main.py --list-categories
-```
+# 2. Check live availability & capabilities across all 6 platforms
+python main.py --list-platforms
 
-### 3. Non-Interactive / Headless / VPS Mode
-```bash
-# Crawl Webtoon Action (10:122) and Martial Arts (10:112)
-python main.py --categories 10:122,10:112 --non-interactive
+# 3. List live dynamically discovered categories across platforms
+python main.py --platforms kakao_page,naver_webtoon,mrblue --list-categories
 
-# Crawl ALL Webtoons (10:0) EXCEPT BL (10:119) and Romance (10:121)
-python main.py --categories 10:0 --exclude 10:119,10:121 --non-interactive
+# 4. Run parallel multi-platform discovery & Comick comparison (non-interactive)
+python main.py \
+  --platforms kakao_page,naver_webtoon,naver_series,kakao_webtoon,mrblue,ridi \
+  --categories "kakao_page::10:122,naver_webtoon::genre:ACTION,naver_series::comic:88,mrblue::webtoon:action" \
+  --exclude "kakao_page::10:119" \
+  --non-interactive
 
-# Bounded quick smoke test (first 2 pages of Webtoon Action)
-python main.py --categories 10:122 --max-pages 2 --fresh
-
-# Recheck previously discovered titles against Comick without re-crawling KakaoPage
-python main.py --skip-crawl --refresh-comick
-
-# Export combined historical CSV across all executions
-python main.py --categories 10:122 --combined-history
+# 5. Bounded quick smoke test (1 page per category)
+python main.py --platforms kakao_page,naver_webtoon,mrblue --all --max-pages 1 --fresh --non-interactive
 ```
 
 ---
 
-## Usage — Google Colab (Zero Manual Uploads!)
+## Quick Start — Google Colab (Zero Manual Uploads)
 
-Click the **Open in Colab** badge at the top of this README — or open directly:
+Open directly in Google Colab:
 
 https://colab.research.google.com/github/elomda357/KakaoPage_Comick_Analyzer/blob/main/notebooks/KakaoPage_Comick_Analyzer.ipynb
 
-1. Run **Cell 1** once: authenticates Google Drive, **automatically clones/pulls the latest code directly from GitHub (`elomda357/KakaoPage_Comick_Analyzer`)**, installs dependencies, and initializes `MyDrive/KakaoPage_Comick_Analyzer/{database,logs,executions}`. You never have to upload code files manually!
-2. Run **Cell 2** to fetch live KakaoPage categories and select/exclude genres interactively.
-3. Run **Cell 3** to review or tune concurrency, resume/refresh options, and matching thresholds.
-4. Run **Cell 4** (KakaoPage crawling), **Cell 5** (Comick.dev comparison), and **Cell 6** (popularity ranking, validation, and Google Drive export).
-
-Results are saved automatically in:
-```text
-MyDrive/KakaoPage_Comick_Analyzer/
-├── database/analyzer_state.db
-├── logs/
-└── executions/
-    └── YYYY-MM-DD_HHMMSS/
-        ├── execution_info.json
-        ├── selected_categories.json
-        ├── kakao_discovered.csv
-        ├── comick_found.csv
-        ├── not_found_on_comick.csv
-        ├── uncertain_matches.csv
-        ├── complete_ranked_results.csv
-        ├── complete_ranked_results.xlsx
-        ├── summary.json
-        └── logs.txt
-```
+1. **Cell 1:** Mounts Google Drive once and automatically clones/pulls the latest code from GitHub (`elomda357/KakaoPage_Comick_Analyzer`).
+2. **Cell 2:** Probes live availability across all 6 platforms and displays the tabbed multi-platform category selector.
+3. **Cell 3:** Configure per-platform concurrency, Naver `favoriteCount` enrichment, resume/refresh options, and Comick thresholds.
+4. **Cell 4:** Runs all enabled platform crawlers in parallel with fault isolation and SQLite checkpoints.
+5. **Cell 5:** Runs cross-platform duplicate detection and deduplicated Comick.dev comparison.
+6. **Cell 6:** Exports all per-platform and combined UTF-8-SIG CSVs, `.xlsx`, `platform_availability_report.json`, and `summary.json` to `MyDrive/KakaoPage_Comick_Analyzer/executions/YYYY-MM-DD_HHMMSS/`.
 
 ---
 
-## Running Tests
+## Generated Execution Reports
+
+Every execution writes to a unique timestamped folder `executions/YYYY-MM-DD_HHMMSS/`:
+
+- `all_platform_titles.csv` — Combined discovery report preserving each listing's source platform, native popularity metric type/raw/numeric, platform rank, within-platform percentile, unified `work_id`, and Comick match.
+- Per-platform ranked CSVs (**generated only for enabled platforms**): `kakao_titles.csv`, `naver_webtoon_titles.csv`, `naver_series_titles.csv`, `ridi_titles.csv`, `kakao_webtoon_titles.csv`, `mrblue_titles.csv`.
+- `not_found_on_comick.csv` — Primary discovery list of titles not found on Comick.dev.
+- `comick_found.csv` — Matched titles with Comick URLs, confidence scores, chapters, and coverage detail.
+- `uncertain_matches.csv` — Comick manual review queue.
+- `cross_platform_duplicates.csv` — Confirmed and uncertain cross-platform duplicate work pairs (preserving every source listing).
+- `complete_ranked_results.xlsx` — Multi-sheet Excel workbook.
+- `platform_availability_report.json`, `execution_info.json`, `selected_categories.json`, `summary.json`, `logs.txt`.
+
+---
+
+## Testing
 
 ```bash
-# Run full unit test suite (fast, offline)
-pytest -m "not live"
+# Fast offline unit tests
+pytest -m "not live" -v
 
-# Run full suite including live KakaoPage & Comick.dev integration tests
-pytest
+# Full suite including live multi-platform & Comick.dev tests
+pytest -v
 ```
-
----
-
-## Known Limitations & Research Notes
-
-See [docs/RESEARCH_FINDINGS.md](docs/RESEARCH_FINDINGS.md) for the complete technical investigation report, including:
-- **KakaoPage filtered subcategory deep-offset cutoff:** Filtered subcategories exceeding ~4,800–5,000 items can return a BFF cutoff payload (`list: []`, `total_count: 0`, missing `display_ad`). For Webtoons (`category_uid=10`), the analyzer automatically recovers 100% of items via KakaoPage's uncapped Webtoon ALL (`10:0`) endpoint. For very large Webnovel/Book subcategories (>5,000 items), multi-slice recovery is attempted and exact coverage/cutoff warnings are explicitly reported in `summary.json`.
-- **Comick.dev scope:** Comick is a comic/manga/manhwa/manhua tracker, not a webnovel database. Titles labeled `Not found on Comick` mean the title was not found in Comick.dev's catalog — not definitive proof that no translation exists anywhere else.
-- **Comick.dev rate limits:** Comick enforces ~200 requests per rolling window (`x-ratelimit-remaining`). The analyzer automatically paces requests and pauses cooperatively when remaining quota is low.
-
----
-
-## Troubleshooting
-
-- **HTTP 429 from Comick.dev:** Lower `comick.requests_per_second` (e.g. `2.0`) and `comick.search_concurrency` (e.g. `2`) in `config.yaml`. Completed matches are already saved in SQLite; simply re-run with resume enabled.
-- **Colab session disconnected mid-run:** Re-run Cell 1, Cell 2 (same categories), Cell 3 (keep `Resume interrupted run` checked), and re-run Cell 4 / Cell 5. Completed pages and Comick matches are restored automatically from Google Drive's `analyzer_state.db`.
-- **Korean text garbled in Excel:** Always open the exported `.csv` files (saved with UTF-8-SIG BOM) or open `complete_ranked_results.xlsx` directly.
-- **Platform API schema changed:** The analyzer raises explicit `ApiSchemaChangedError` diagnostics in `logs.txt` and `summary.json` rather than silently exporting empty or corrupt results.

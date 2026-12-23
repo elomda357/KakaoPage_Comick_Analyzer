@@ -1,4 +1,4 @@
-"""Local & Remote CLI entry point for KakaoPage Discovery & Comick Coverage Analyzer."""
+"""Local & Remote Multi-Platform CLI entry point for Korean Comics Discovery & Comick Coverage Analyzer."""
 
 from __future__ import annotations
 
@@ -14,41 +14,62 @@ from rich.table import Table
 
 from src.core.config import AppConfig, load_config
 from src.core.logger import setup_logging
-from src.pipeline import AnalyzerPipeline, PipelineResult
-from src.ui.cli_selector import interactive_select_categories, print_categories_table
+from src.multi_pipeline import MultiPlatformPipeline, MultiPlatformResult
+from src.platforms import get_default_registry
+from src.ui.cli_selector import (
+    interactive_select_multi_platform_categories,
+    print_multi_platform_categories_table,
+    print_platform_availability_table,
+)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="KakaoPage_Comick_Analyzer",
-        description="Discover KakaoPage titles across categories, rank by view count, and analyze Comick.dev translation coverage.",
+        description=(
+            "Multi-platform Korean webtoon & comic discovery engine "
+            "(KakaoPage, Naver Webtoon, Naver Series, Kakao Webtoon, MrBlue, RIDI) "
+            "with cross-platform deduplication and Comick.dev translation coverage analysis."
+        ),
     )
     parser.add_argument("--config", default="config.yaml", help="Path to YAML configuration file (default: config.yaml)")
     parser.add_argument("--base-dir", default=None, help="Override base directory for database, outputs, and logs")
-    parser.add_argument("--list-categories", action="store_true", help="Discover and display live KakaoPage categories, then exit")
+    parser.add_argument(
+        "--platforms",
+        default=None,
+        help=(
+            "Comma-separated platform IDs to enable (e.g. 'kakao_page,naver_webtoon,mrblue' or 'all'). "
+            "Available: kakao_page, naver_webtoon, naver_series, kakao_webtoon, mrblue, ridi"
+        ),
+    )
+    parser.add_argument("--list-platforms", action="store_true", help="Probe live accessibility & capabilities of all platforms, then exit")
+    parser.add_argument("--list-categories", action="store_true", help="Discover and display live categories for enabled platforms, then exit")
     parser.add_argument(
         "--categories",
         default=None,
-        help="Comma-separated category IDs to include (e.g. '10:122,10:112' or '10:0' for all Webtoons)",
+        help=(
+            "Comma-separated category IDs (e.g. 'kakao_page::10:122,naver_webtoon::genre:ACTION,mrblue::webtoon:action' "
+            "or unprefixed like '10:122' when a single platform is selected)"
+        ),
     )
     parser.add_argument(
         "--exclude",
         default=None,
-        help="Comma-separated category IDs to exclude (e.g. '10:119,10:121')",
+        help="Comma-separated category IDs to exclude (e.g. 'kakao_page::10:119,mrblue::webtoon:erotic')",
     )
-    parser.add_argument("--all", dest="select_all", action="store_true", help="Select all discovered categories")
+    parser.add_argument("--all", dest="select_all", action="store_true", help="Select all categories across all enabled platforms")
     parser.add_argument("--fresh", action="store_true", help="Start a completely fresh execution instead of resuming")
     parser.add_argument("--no-resume", action="store_true", help="Disable resuming incomplete checkpoints")
-    parser.add_argument("--refresh-comick", action="store_true", help="Recheck all titles on Comick ignoring cache")
-    parser.add_argument("--compare-new-only", action="store_true", help="Compare only titles not previously verified on Comick")
-    parser.add_argument("--skip-crawl", action="store_true", help="Skip KakaoPage crawl and compare/export existing DB titles")
-    parser.add_argument("--skip-comick", action="store_true", help="Skip Comick comparison and only crawl & export KakaoPage titles")
+    parser.add_argument("--refresh-comick", action="store_true", help="Recheck all works on Comick ignoring cache")
+    parser.add_argument("--compare-new-only", action="store_true", help="Compare only works not previously verified on Comick")
+    parser.add_argument("--skip-crawl", action="store_true", help="Skip crawling and compare/export existing DB titles")
+    parser.add_argument("--skip-comick", action="store_true", help="Skip Comick comparison and only crawl & export platform titles")
     parser.add_argument("--max-pages", type=int, default=None, help="Optional cap on pages per category (default: crawl ALL pages)")
-    parser.add_argument("--kakao-concurrency", type=int, default=None, help="Override KakaoPage pagination concurrency")
+    parser.add_argument("--no-naver-details", action="store_true", help="Skip Naver Webtoon favoriteCount detail fetches (rank-only ultra-fast mode)")
+    parser.add_argument("--naver-series-details", action="store_true", help="Fetch Naver Series detail pages for exact download counts")
     parser.add_argument("--comick-concurrency", type=int, default=None, help="Override Comick search concurrency")
     parser.add_argument("--auto-accept-threshold", type=float, default=None, help="Override Found confidence threshold (default: 95.0)")
     parser.add_argument("--possible-threshold", type=float, default=None, help="Override Uncertain confidence threshold (default: 70.0)")
-    parser.add_argument("--combined-history", action="store_true", help="Also export combined historical CSV across all executions")
     parser.add_argument("--no-excel", action="store_true", help="Skip .xlsx workbook generation (still exports UTF-8-SIG CSVs)")
     parser.add_argument("--non-interactive", action="store_true", help="Disable live terminal UI (ideal for VPS/cron/CI logs)")
     parser.add_argument("--log-level", default=None, help="Logging verbosity (DEBUG, INFO, WARNING, ERROR)")
@@ -61,74 +82,88 @@ def _split_csv_arg(val: Optional[str]) -> list[str]:
     return [x.strip() for x in val.split(",") if x.strip()]
 
 
-def print_execution_summary(result: PipelineResult, console: Console) -> None:
+def _parse_platform_scoped_ids(
+    tokens: list[str],
+    enabled_platforms: list[str],
+) -> tuple[dict[str, list[str]], set[str]]:
+    """Map tokens like 'naver_webtoon::genre:ACTION' or '10:122' into per-platform dicts."""
+    by_plat: dict[str, list[str]] = {p: [] for p in enabled_platforms}
+    all_for: set[str] = set()
+    default_plat = enabled_platforms[0] if len(enabled_platforms) == 1 else "kakao_page"
+
+    for tok in tokens:
+        if "::" in tok:
+            plat, cid = tok.split("::", 1)
+            if plat in by_plat:
+                if cid.upper() == "ALL":
+                    all_for.add(plat)
+                else:
+                    by_plat[plat].append(cid)
+        elif tok.upper() == "ALL":
+            for p in enabled_platforms:
+                all_for.add(p)
+        else:
+            if default_plat in by_plat:
+                by_plat[default_plat].append(tok)
+    return by_plat, all_for
+
+
+def print_multi_platform_summary(result: MultiPlatformResult, console: Console) -> None:
     totals = result.summary["totals"]
+    by_plat = result.summary["by_platform"]
     integrity = result.summary["integrity_report"]
 
-    summary_table = Table(title=f"Execution Complete — {result.execution.execution_id}", show_header=False)
-    summary_table.add_column("Metric", style="bold cyan")
-    summary_table.add_column("Value", style="bold white", justify="right")
+    plat_table = Table(title=f"Multi-Platform Execution Complete — {result.execution.execution_id}")
+    plat_table.add_column("Platform", style="bold magenta")
+    plat_table.add_column("Status", justify="center")
+    plat_table.add_column("Popularity Metric", style="cyan")
+    plat_table.add_column("Titles", justify="right", style="white")
+    plat_table.add_column("Found", justify="right", style="green")
+    plat_table.add_column("Not Found", justify="right", style="bold yellow")
+    plat_table.add_column("Uncertain", justify="right", style="dim")
 
-    summary_table.add_row("Total Discovered (Raw)", f"{totals['total_discovered_raw']:,}")
-    summary_table.add_row("Unique Titles", f"{totals['total_unique_titles']:,}")
-    summary_table.add_row("Duplicates Removed", f"{totals['duplicates_removed']:,}")
-    summary_table.add_row("Found on Comick (Total)", f"{totals['found_on_comick']:,}")
-    summary_table.add_row("  - Chapters Available", f"{totals['found_chapters_available']:,}")
-    summary_table.add_row("  - Incomplete Coverage", f"{totals['found_incomplete_coverage']:,}")
-    summary_table.add_row("  - No Chapters Available", f"{totals['found_no_chapters']:,}")
-    summary_table.add_row("Not Found on Comick", f"[bold green]{totals['not_found_on_comick']:,}[/bold green]")
-    summary_table.add_row("Uncertain Matches (Review)", f"[bold yellow]{totals['uncertain_matches']:,}[/bold yellow]")
-    summary_table.add_row("Comick Search Errors", f"{totals['comick_errors']:,}")
-    summary_table.add_row("Missing View Counts", f"{totals['missing_view_counts']:,}")
-    summary_table.add_row("Integrity Status", integrity["status"].upper())
+    for pid, stats in by_plat.items():
+        plat_table.add_row(
+            pid,
+            str(stats["status"]).upper(),
+            str(stats["popularity_metric_type"]),
+            f"{stats['titles_count']:,}",
+            f"{stats['found_on_comick']:,}",
+            f"{stats['not_found_on_comick']:,}",
+            f"{stats['uncertain_matches']:,}",
+        )
+    console.print(plat_table)
 
-    console.print(summary_table)
-
-    top_nf = result.summary.get("top_not_found_on_comick") or []
-    if top_nf:
-        top_table = Table(title="Top Ranked Titles NOT Found on Comick.dev")
-        top_table.add_column("#", justify="right", style="cyan")
-        top_table.add_column("Korean Title", style="bold white")
-        top_table.add_column("Views", justify="right", style="green")
-        top_table.add_column("Category", style="magenta")
-        top_table.add_column("KakaoPage URL", style="dim")
-        for row in top_nf:
-            views_str = f"{row['views_numeric']:,}" if row["views_numeric"] is not None else "Unavailable"
-            top_table.add_row(
-                str(row["rank"]),
-                row["korean_title"],
-                views_str,
-                row["category"],
-                row["kakao_url"],
-            )
-        console.print(top_table)
+    console.print(
+        Panel(
+            f"Total Platform Listings: [bold]{totals['total_platform_listings']:,}[/bold] | "
+            f"Unified Unique Works: [bold]{totals['unique_unified_works']:,}[/bold]\n"
+            f"Cross-Platform Duplicates: [bold green]{totals['cross_platform_confirmed_duplicates']:,}[/bold green] confirmed, "
+            f"[bold yellow]{totals['cross_platform_uncertain_duplicates']:,}[/bold yellow] uncertain\n"
+            f"Comick Totals: Found={totals['found_on_comick']:,} | "
+            f"Not Found={totals['not_found_on_comick']:,} | "
+            f"Uncertain={totals['uncertain_matches']:,} | "
+            f"Errors={totals['comick_errors']:,}\n"
+            f"Reports saved to: [bold green]{result.output_dir}[/bold green]",
+            title="Summary",
+            border_style="green",
+        )
+    )
 
     if integrity["warnings"]:
         console.print(
             Panel(
-                "\n".join(f"- {w}" for w in integrity["warnings"]),
-                title="[bold yellow]Integrity Warnings[/bold yellow]",
+                "\n".join(f"- {w}" for w in integrity["warnings"][:10]),
+                title="[bold yellow]Platform & Integrity Warnings[/bold yellow]",
                 border_style="yellow",
             )
         )
-
-    console.print(
-        Panel(
-            f"[bold green]Reports saved to:[/bold green] {result.output_dir}\n"
-            f"Primary discovery CSV: {result.output_dir / 'not_found_on_comick.csv'}\n"
-            f"Complete ranked CSV:   {result.output_dir / 'complete_ranked_results.csv'}\n"
-            f"Manual review queue:   {result.output_dir / 'uncertain_matches.csv'}\n"
-            f"Execution summary:     {result.output_dir / 'summary.json'}",
-            border_style="green",
-        )
-    )
 
 
 async def async_main(argv: Optional[list[str]] = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
-    # Resolve config path relative to script dir if default 'config.yaml' not in CWD
     cfg_path = Path(args.config)
     if not cfg_path.exists() and args.config == "config.yaml":
         fallback_cfg = Path(__file__).resolve().parent / "config.yaml"
@@ -140,8 +175,12 @@ async def async_main(argv: Optional[list[str]] = None) -> int:
         config.paths.base_dir = args.base_dir
     if args.max_pages is not None:
         config.kakao.max_pages_per_category = args.max_pages
-    if args.kakao_concurrency is not None:
-        config.kakao.pagination_concurrency = args.kakao_concurrency
+        for pcfg in config.platforms.values():
+            pcfg.max_pages_per_category = args.max_pages
+    if args.no_naver_details:
+        config.get_platform_config("naver_webtoon").fetch_details = False
+    if args.naver_series_details:
+        config.get_platform_config("naver_series").fetch_details = True
     if args.comick_concurrency is not None:
         config.comick.search_concurrency = args.comick_concurrency
     if args.auto_accept_threshold is not None:
@@ -154,12 +193,26 @@ async def async_main(argv: Optional[list[str]] = None) -> int:
         config.execution.refresh_comick = True
     if args.compare_new_only:
         config.execution.compare_new_only = True
-    if args.combined_history:
-        config.execution.export_combined_history = True
     if args.no_excel:
         config.execution.export_excel = False
     if args.log_level:
         config.execution.log_level = args.log_level
+
+    registry = get_default_registry()
+    if args.platforms:
+        req_plats = _split_csv_arg(args.platforms)
+        if any(p.lower() == "all" for p in req_plats):
+            enabled_platforms = registry.list_platform_ids()
+        else:
+            enabled_platforms = [p for p in req_plats if p in registry.list_platform_ids()]
+            unknown = [p for p in req_plats if p not in registry.list_platform_ids()]
+            if unknown:
+                print(f"Unknown platform(s): {', '.join(unknown)}. Valid: {', '.join(registry.list_platform_ids())}")
+                return 2
+        for pid in registry.list_platform_ids():
+            config.get_platform_config(pid).enabled = pid in enabled_platforms
+    else:
+        enabled_platforms = [pid for pid in registry.list_platform_ids() if config.get_platform_config(pid).enabled]
 
     config.ensure_directories()
     setup_logging(
@@ -169,37 +222,54 @@ async def async_main(argv: Optional[list[str]] = None) -> int:
     )
 
     console = Console()
-    async with AnalyzerPipeline(config) as pipeline:
-        console.print("[bold cyan]Connecting to KakaoPage to dynamically discover categories...[/bold cyan]")
-        all_categories = await pipeline.discover_categories(use_cache_fallback=args.skip_crawl)
+    async with MultiPlatformPipeline(config, registry=registry) as pipeline:
+        console.print(
+            f"[bold cyan]Probing & discovering live categories across {len(enabled_platforms)} platform(s): "
+            f"{', '.join(enabled_platforms)}...[/bold cyan]"
+        )
+        cats_by_plat, avail_by_plat = await pipeline.discover_all_categories(enabled_platforms)
 
-        if args.list_categories:
-            print_categories_table(all_categories, console=console)
+        if args.list_platforms:
+            print_platform_availability_table(avail_by_plat, console=console)
             return 0
 
-        include_ids = _split_csv_arg(args.categories)
-        exclude_ids = _split_csv_arg(args.exclude)
-        select_all = bool(args.select_all)
+        if args.list_categories:
+            print_platform_availability_table(avail_by_plat, console=console)
+            print_multi_platform_categories_table(cats_by_plat, console=console)
+            return 0
 
-        if not include_ids and not select_all and not args.skip_crawl:
+        inc_tokens = _split_csv_arg(args.categories)
+        exc_tokens = _split_csv_arg(args.exclude)
+        select_all_global = bool(args.select_all)
+
+        if not inc_tokens and not select_all_global and not args.skip_crawl:
             if args.non_interactive:
                 console.print(
-                    "[bold red]In --non-interactive mode, specify --categories <ids> or --all.[/bold red]"
+                    "[bold red]In --non-interactive mode, specify --categories <platform::id,...> or --all.[/bold red]"
                 )
                 return 2
-            include_ids, exclude_ids, select_all = interactive_select_categories(all_categories, console=console)
+            enabled_platforms, inc_map, exc_map, select_all_global = interactive_select_multi_platform_categories(
+                cats_by_plat, avail_by_plat, console=console
+            )
+            all_for_plats = {p for p, v in inc_map.items() if "ALL" in v}
+        else:
+            inc_map, all_for_plats = _parse_platform_scoped_ids(inc_tokens, enabled_platforms)
+            exc_map, _ = _parse_platform_scoped_ids(exc_tokens, enabled_platforms)
 
         result = await pipeline.run(
-            all_categories=all_categories,
-            include_category_ids=include_ids,
-            exclude_category_ids=exclude_ids,
-            select_all=select_all,
+            enabled_platforms=enabled_platforms,
+            all_categories_by_platform=cats_by_plat,
+            initial_availability=avail_by_plat,
+            include_by_platform=inc_map,
+            exclude_by_platform=exc_map,
+            select_all_platforms=select_all_global,
+            select_all_for_platforms=all_for_plats,
             fresh=args.fresh,
             skip_crawl=args.skip_crawl,
             skip_comick=args.skip_comick,
             use_rich_live=not args.non_interactive,
         )
-        print_execution_summary(result, console)
+        print_multi_platform_summary(result, console)
     return 0
 
 
@@ -208,7 +278,7 @@ def main() -> None:
         code = asyncio.run(async_main())
         sys.exit(code)
     except KeyboardInterrupt:
-        print("\nExecution interrupted by user. SQLite checkpoint has been preserved for resumption.")
+        print("\nExecution interrupted by user. SQLite checkpoints preserved for resumption.")
         sys.exit(130)
 
 
